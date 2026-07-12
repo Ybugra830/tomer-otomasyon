@@ -1,5 +1,18 @@
 from django.db import models
 from django.conf import settings
+from django.core.validators import MinValueValidator, MaxValueValidator
+
+
+CEFR_LEVEL_CHOICES = [
+    ('A1', 'A1'),
+    ('A2', 'A2'),
+    ('B1', 'B1'),
+    ('B2', 'B2'),
+    ('C1', 'C1'),
+    ('C2', 'C2'),
+]
+
+SCORE_VALIDATORS = [MinValueValidator(0), MaxValueValidator(100)]
 
 
 class LevelExam(models.Model):
@@ -303,3 +316,72 @@ class StudentAnswer(models.Model):
 
     def __str__(self):
         return f"{self.student} - {self.exam.title} - Q{self.question.id}"
+
+
+class StudentLevelEvaluation(models.Model):
+    """Eğitmenin öğrenci için verdiği tarihsel kur değerlendirme kararı."""
+
+    student = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='level_evaluations',
+        limit_choices_to={'user_type': 'STUDENT'},
+        verbose_name='Öğrenci',
+    )
+    instructor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='level_evaluations_given',
+        limit_choices_to={'user_type': 'INSTRUCTOR'},
+        verbose_name='Eğitmen',
+    )
+    evaluated_level = models.CharField(
+        max_length=10,
+        choices=CEFR_LEVEL_CHOICES,
+        verbose_name='Değerlendirilen Kur',
+    )
+    grammar_score = models.FloatField(
+        null=True, blank=True, validators=SCORE_VALIDATORS, verbose_name='Gramer Notu',
+    )
+    reading_score = models.FloatField(
+        null=True, blank=True, validators=SCORE_VALIDATORS, verbose_name='Okuma Notu',
+    )
+    listening_score = models.FloatField(
+        null=True, blank=True, validators=SCORE_VALIDATORS, verbose_name='Dinleme Notu',
+    )
+    writing_score = models.FloatField(
+        null=True, blank=True, validators=SCORE_VALIDATORS, verbose_name='Yazma Notu',
+    )
+    speaking_score = models.FloatField(
+        null=True, blank=True, validators=SCORE_VALIDATORS, verbose_name='Konuşma Notu',
+    )
+    average_score = models.FloatField(
+        validators=SCORE_VALIDATORS,
+        verbose_name='Kur Ortalaması',
+    )
+    is_passed = models.BooleanField(default=False, verbose_name='Geçti mi?')
+    assigned_new_level = models.CharField(
+        max_length=10,
+        choices=CEFR_LEVEL_CHOICES,
+        verbose_name='Atanan Yeni Kur',
+    )
+    instructor_notes = models.TextField(blank=True, default='', verbose_name='Eğitmen Notu')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Değerlendirme Tarihi')
+
+    class Meta:
+        verbose_name = 'Öğrenci Kur Değerlendirmesi'
+        verbose_name_plural = 'Öğrenci Kur Değerlendirmeleri'
+        ordering = ['-created_at', '-id']
+        indexes = [
+            models.Index(
+                fields=['student', 'evaluated_level', 'created_at'],
+                name='eval_student_level_date_idx',
+            ),
+        ]
+
+    def __str__(self):
+        decision = 'Geçti' if self.is_passed else 'Kaldı'
+        return (
+            f'{self.student} - {self.evaluated_level} - '
+            f'{self.average_score:.2f} ({decision} → {self.assigned_new_level})'
+        )

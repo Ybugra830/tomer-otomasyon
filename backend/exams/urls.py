@@ -16,7 +16,8 @@ from .views import (
     SubmitStaticExamView,
     ToggleExamStatusView,
     InstructorPendingSubmissionsView,
-    InstructorSubmitGradeView
+    InstructorSubmitGradeView,
+    InstructorStudentEvaluationDetailView,
 )
 urlpatterns = [
     # Ogrenci Sinav Uc Noktalari
@@ -36,6 +37,11 @@ urlpatterns = [
     path('instructor/submit-grade/', InstructorSubmitGradeView.as_view(), name='instructor-submit-grade'),
     path('instructor/assign-exams/', InstructorAssignExamsView.as_view(), name='instructor-assign-exams'),
     path('instructor/level-up/', InstructorLevelUpStudentView.as_view(), name='instructor-level-up'),
+    path(
+        'instructor/student-evaluation/<int:student_id>/',
+        InstructorStudentEvaluationDetailView.as_view(),
+        name='instructor-student-evaluation',
+    ),
 
     # Super Admin Uc Noktalari
     path('admin/questions/', AdminQuestionPoolView.as_view(), name='admin-questions'),

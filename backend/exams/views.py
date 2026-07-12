@@ -1,4 +1,6 @@
+import logging
 import traceback
+import unicodedata
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
@@ -8,9 +10,22 @@ from django.shortcuts import get_object_or_404
 from django.db import transaction
 from django.core.exceptions import ObjectDoesNotExist
 
-from .models import LevelExam, Question, StudentExamSession, StudentAdaptiveAnswer, StudentExamAssignment
+from .models import (
+    LevelExam,
+    Question,
+    StudentExamSession,
+    StudentAdaptiveAnswer,
+    StudentExamAssignment,
+    StudentAnswer,
+    StudentLevelEvaluation,
+    CEFR_LEVEL_CHOICES,
+)
 from api.models import Seviye
 from accounts.models import StudentProfile, CustomUser
+
+
+logger = logging.getLogger(__name__)
+MODULE_ORDER = ('GRAMMAR', 'READING', 'LISTENING', 'WRITING')
 
 # ──────────────────────────────────────────────────────────────
 # Seviye siralaması: A1 -> A2 -> B1 -> B2 -> C1 -> C2
@@ -120,6 +135,18 @@ def _get_instructor_branch_safe(user):
         return None
 
     return department if department in {'turkce', 'ingilizce', 'almanca'} else None
+
+
+def _normalize_language(value):
+    normalized = unicodedata.normalize('NFKD', str(value or '').strip().lower())
+    normalized = ''.join(char for char in normalized if not unicodedata.combining(char))
+    if 'ing' in normalized or 'english' in normalized:
+        return 'ingilizce'
+    if 'alm' in normalized or 'german' in normalized:
+        return 'almanca'
+    if 'turk' in normalized or 'tomer' in normalized:
+        return 'turkce'
+    return None
 
 
 def _get_instructor_language(user):
@@ -1163,109 +1190,133 @@ class SubmitStaticExamView(APIView):
             return Response({'error': 'Sinav bulunamadi.'}, status=status.HTTP_404_NOT_FOUND)
         
         student = request.user
-        answers_data = request.data.get('answers', {})
-        
-        print(f"[SUBMIT_EXAM] Öğrenci: {student.username}, Sınav ID: {exam_id}")
-        print(f"[SUBMIT_EXAM] Gelen answers_data tipi: {type(answers_data).__name__}, eleman sayısı: {len(answers_data) if answers_data else 0}")
-        
-        # KURŞUN GEÇİRMEZ PAYLOAD PARSER
-        # Frontend [{question_id: 1, selected_option: 'A'}] veya 
-        # [{question_id: 5, selected_option: 'metin...'}] veya
-        # [{question_id: 5, text_answer: 'metin...'}] veya
-        # {1: 'A', 5: 'metin...'} formatında gönderebilir. HEPSİNİ yakala.
-        if isinstance(answers_data, list):
-            parsed = {}
-            for ans in answers_data:
-                q_id = ans.get('question_id')
-                # Tüm olası anahtar isimlerini kontrol et
-                val = ans.get('selected_option') or ans.get('text_answer') or ans.get('answer') or ans.get('value', '')
-                if q_id is not None:
-                    parsed[str(q_id)] = val  # Anahtarları string'e çevir, tutarlılık için
-            answers_data = parsed
-            print(f"[SUBMIT_EXAM] Array formatı parse edildi, {len(parsed)} soru bulundu. Soru ID'leri: {list(parsed.keys())}")
-        elif isinstance(answers_data, dict):
-            # Dict formatında gelen anahtarları da string'e normalize et
-            answers_data = {str(k): v for k, v in answers_data.items()}
-            print(f"[SUBMIT_EXAM] Dict formatı alındı, {len(answers_data)} soru bulundu. Soru ID'leri: {list(answers_data.keys())}")
+        raw_answers = request.data.get('answers', [])
+        normalized_answers = {}
+
+        if isinstance(raw_answers, list):
+            for answer in raw_answers:
+                if not isinstance(answer, dict) or answer.get('question_id') is None:
+                    return Response(
+                        {'error': 'Her cevap question_id içeren bir nesne olmalıdır.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                value = ''
+                for key in ('selected_option', 'text_answer', 'answer', 'value'):
+                    if key in answer:
+                        value = answer[key]
+                        break
+                normalized_answers[answer['question_id']] = value
+        elif isinstance(raw_answers, dict):
+            normalized_answers = dict(raw_answers)
         else:
-            print(f"[SUBMIT_EXAM] UYARI: Beklenmeyen veri formatı: {type(answers_data).__name__}")
-            answers_data = {}
+            return Response(
+                {'error': 'answers alanı bir liste veya nesne olmalıdır.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            parsed_answers = {}
+            for question_id, value in normalized_answers.items():
+                parsed_question_id = int(question_id)
+                if parsed_question_id <= 0:
+                    raise ValueError
+                parsed_answers[parsed_question_id] = value
+            normalized_answers = parsed_answers
+        except (TypeError, ValueError):
+            return Response(
+                {'error': 'Tüm question_id değerleri pozitif tam sayı olmalıdır.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        question_ids = list(normalized_answers)
+        questions_by_id = exam.questions.in_bulk(question_ids)
+        missing_question_ids = sorted(set(question_ids) - set(questions_by_id))
+        if missing_question_ids:
+            return Response(
+                {
+                    'error': 'Bazı sorular bu sınava ait değil veya bulunamadı.',
+                    'question_ids': missing_question_ids,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        grouped_answers = {module: [] for module in MODULE_ORDER}
+        for question_id, value in normalized_answers.items():
+            question = questions_by_id[question_id]
+            module = exam.exam_type if exam.exam_type in MODULE_ORDER else question.question_type
+            if module not in grouped_answers:
+                return Response(
+                    {'error': f'Desteklenmeyen soru modülü: {module}'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            grouped_answers[module].append((question, value))
+
+        logger.info(
+            '[SUBMIT_EXAM] student=%s exam=%s modules=%s total=%s',
+            student.username,
+            exam.id,
+            {module: len(items) for module, items in grouped_answers.items()},
+            len(normalized_answers),
+        )
         
         total_multiple_choice = 0
         correct_multiple_choice = 0
         saved_count = 0
         
-        from .models import StudentAnswer
-        
-        for q_id_str, val in answers_data.items():
-            try:
-                question = Question.objects.get(id=int(q_id_str), exams=exam)
-                
-                is_correct = False
-                selected_option = None
-                text_answer = None
-                
-                # question_type alanına göre doğrudan kontrol (kesinleştirilmiş alan adı)
-                is_writing_question = False
-                if hasattr(question, 'question_type') and str(question.question_type).upper() == 'WRITING':
-                    is_writing_question = True
-                elif not question.correct_answer:
-                    is_writing_question = True
-                
-                if is_writing_question:
-                    text_answer = str(val) if val else None
-                else:
-                    selected_option = str(val) if val else None
-                    total_multiple_choice += 1
-                    if question.correct_answer and selected_option and str(question.correct_answer).strip().upper() == selected_option.strip().upper():
-                        is_correct = True
-                        correct_multiple_choice += 1
-                
-                # HER SORUYU BAĞIMSIZ SATIR OLARAK KAYDET
-                # Önce bu öğrenci + sınav + soru için mevcut kayıt var mı kontrol et
-                existing = StudentAnswer.objects.filter(
-                    student=student,
-                    exam=exam,
-                    question=question
-                ).first()
-                
-                if existing:
-                    # Güncelle (aynı soruya tekrar cevap verdiyse)
-                    existing.selected_option = selected_option
-                    existing.text_answer = text_answer
-                    existing.is_correct = is_correct
-                    existing.score = None
-                    existing.save()
-                    print(f"[SUBMIT_EXAM] Q{q_id_str} GÜNCELLEME yapıldı (existing ID: {existing.id})")
-                else:
-                    # Yeni kayıt oluştur
-                    new_answer = StudentAnswer.objects.create(
+        try:
+            for module in MODULE_ORDER:
+                for question, value in grouped_answers[module]:
+                    is_writing_question = module == 'WRITING' or not question.correct_answer
+                    selected_option = None
+                    text_answer = None
+                    is_correct = False
+
+                    if is_writing_question:
+                        text_answer = str(value) if value not in (None, '') else None
+                    else:
+                        selected_option = str(value).strip().upper() if value not in (None, '') else None
+                        total_multiple_choice += 1
+                        is_correct = bool(
+                            question.correct_answer
+                            and selected_option
+                            and question.correct_answer.strip().upper() == selected_option
+                        )
+                        if is_correct:
+                            correct_multiple_choice += 1
+
+                    answer, created = StudentAnswer.objects.update_or_create(
                         student=student,
                         exam=exam,
                         question=question,
-                        selected_option=selected_option,
-                        text_answer=text_answer,
-                        is_correct=is_correct,
-                        score=None
+                        defaults={
+                            'selected_option': selected_option,
+                            'text_answer': text_answer,
+                            'is_correct': is_correct,
+                            'score': None,
+                        },
                     )
-                    print(f"[SUBMIT_EXAM] Q{q_id_str} YENİ KAYIT oluşturuldu (ID: {new_answer.id})")
-                
-                saved_count += 1
-                
-            except (Question.DoesNotExist, TypeError, ValueError):
-                print(f"[SUBMIT_EXAM] HATA: Soru bulunamadı (Q_ID: {q_id_str})")
-                transaction.set_rollback(True)
-                return Response(
-                    {'error': f'Soru bu sinava ait degil veya bulunamadi: {q_id_str}'},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            except Exception as e:
-                print(f"[SUBMIT_EXAM] KRİTİK HATA atlandı (Q_ID: {q_id_str}): {str(e)}")
-                transaction.set_rollback(True)
-                return Response(
-                    {'error': 'Cevaplar kaydedilirken beklenmeyen bir hata olustu.'},
-                    status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                )
+                    saved_count += 1
+                    logger.info(
+                        '[SUBMIT_EXAM][%s] student=%s exam=%s question=%s answer=%s action=%s',
+                        module,
+                        student.username,
+                        exam.id,
+                        question.id,
+                        answer.id,
+                        'created' if created else 'updated',
+                    )
+        except Exception:
+            logger.exception(
+                '[SUBMIT_EXAM] Cevap kaydı başarısız. student=%s exam=%s',
+                student.username,
+                exam.id,
+            )
+            transaction.set_rollback(True)
+            return Response(
+                {'error': 'Cevaplar kaydedilirken beklenmeyen bir hata oluştu.'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
         
         score = None
         if total_multiple_choice > 0:
@@ -1291,7 +1342,14 @@ class SubmitStaticExamView(APIView):
         assignment.achieved_score = score
         assignment.save(update_fields=['status', 'achieved_score'])
 
-        print(f"[SUBMIT_EXAM] SONUÇ: {saved_count}/{len(answers_data)} soru başarıyla kaydedildi.")
+        logger.info(
+            '[SUBMIT_EXAM] completed student=%s exam=%s saved=%s received=%s score=%s',
+            student.username,
+            exam.id,
+            saved_count,
+            len(normalized_answers),
+            score,
+        )
                 
         return Response({
             "status": "success",
@@ -1299,8 +1357,227 @@ class SubmitStaticExamView(APIView):
             "score": score,
             "correct_count": correct_multiple_choice,
             "total_saved": saved_count,
-            "total_received": len(answers_data)
+            "total_received": len(normalized_answers)
         }, status=status.HTTP_200_OK)
+
+
+class InstructorStudentEvaluationDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    score_fields = (
+        'grammar_score',
+        'reading_score',
+        'listening_score',
+        'writing_score',
+        'speaking_score',
+    )
+    required_score_fields = score_fields[:4]
+    module_field_map = {
+        'GRAMMAR': 'grammar_score',
+        'READING': 'reading_score',
+        'LISTENING': 'listening_score',
+        'WRITING': 'writing_score',
+    }
+
+    def _get_student_context(self, request, student_id):
+        if getattr(request.user, 'user_type', None) != 'INSTRUCTOR':
+            return None, None, Response(
+                {'error': 'Bu işlem yalnızca eğitmenler tarafından yapılabilir.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        instructor_branch = _get_instructor_branch_safe(request.user)
+        if instructor_branch is None:
+            return None, None, Response(
+                {'error': 'Eğitmen branşı bulunamadı.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        student = CustomUser.objects.filter(id=student_id, user_type='STUDENT').first()
+        if student is None:
+            return None, None, Response(
+                {'error': 'Öğrenci bulunamadı.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        profile = StudentProfile.objects.filter(user=student).first()
+        if profile is None:
+            return None, None, Response(
+                {'error': 'Öğrenci profili bulunamadı.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if _normalize_language(profile.language) != instructor_branch:
+            return None, None, Response(
+                {'error': 'Bu öğrenci eğitmenin branşıyla eşleşmiyor.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        return student, profile, None
+
+    @staticmethod
+    def _fallback_score(student, exam, module):
+        answers = StudentAnswer.objects.filter(student=student, exam=exam)
+        graded_scores = list(
+            answers.filter(score__isnull=False).values_list('score', flat=True)
+        )
+        if graded_scores:
+            return round(sum(graded_scores) / len(graded_scores), 2), 'student_answer_score'
+
+        if module == 'WRITING':
+            return None, None
+
+        multiple_choice_answers = answers.filter(
+            question__correct_answer__isnull=False,
+        ).exclude(question__correct_answer='')
+        total = multiple_choice_answers.count()
+        if total == 0:
+            return None, None
+
+        correct = multiple_choice_answers.filter(is_correct=True).count()
+        return round((correct / total) * 100, 2), 'student_answer_accuracy'
+
+    def get(self, request, student_id):
+        student, profile, error_response = self._get_student_context(request, student_id)
+        if error_response is not None:
+            return error_response
+
+        current_level = str(profile.level or '').strip().upper()
+        scores = {field: None for field in self.score_fields}
+        sources = {}
+
+        completed_assignments = StudentExamAssignment.objects.filter(
+            student=student,
+            status='TAMAMLANDI',
+            exam__level__ad__iexact=current_level,
+        ).select_related('exam', 'exam__level')
+
+        for module, score_field in self.module_field_map.items():
+            assignment = completed_assignments.filter(
+                exam__exam_type=module,
+            ).order_by('-assigned_at', '-id').first()
+            if assignment is None:
+                continue
+
+            score = assignment.achieved_score
+            score_source = 'achieved_score' if score is not None else None
+            if score is None:
+                score, score_source = self._fallback_score(student, assignment.exam, module)
+
+            scores[score_field] = round(float(score), 2) if score is not None else None
+            sources[module.lower()] = {
+                'assignment_id': assignment.id,
+                'exam_id': assignment.exam.id,
+                'exam_title': assignment.exam.title,
+                'source': score_source,
+            }
+
+        available_scores = [score for score in scores.values() if score is not None]
+        average_score = (
+            round(sum(available_scores) / len(available_scores), 2)
+            if available_scores else None
+        )
+
+        full_name = f'{student.first_name} {student.last_name}'.strip() or student.username
+        return Response({
+            'student': {
+                'id': student.id,
+                'full_name': full_name,
+                'current_level': current_level or None,
+                'language': _normalize_language(profile.language),
+            },
+            'evaluated_level': current_level or None,
+            'scores': scores,
+            'average_score': average_score,
+            'sources': sources,
+        }, status=status.HTTP_200_OK)
+
+    def post(self, request, student_id):
+        student, profile, error_response = self._get_student_context(request, student_id)
+        if error_response is not None:
+            return error_response
+
+        parsed_scores = {}
+        for field in self.score_fields:
+            raw_value = request.data.get(field)
+            if raw_value in (None, ''):
+                if field in self.required_score_fields:
+                    return Response(
+                        {'error': f'{field} alanı zorunludur.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                parsed_scores[field] = None
+                continue
+
+            if isinstance(raw_value, bool):
+                return Response(
+                    {'error': f'{field} 0 ile 100 arasında bir sayı olmalıdır.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            try:
+                score = float(raw_value)
+            except (TypeError, ValueError):
+                return Response(
+                    {'error': f'{field} 0 ile 100 arasında bir sayı olmalıdır.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not 0 <= score <= 100:
+                return Response(
+                    {'error': f'{field} 0 ile 100 arasında olmalıdır.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            parsed_scores[field] = round(score, 2)
+
+        is_passed = request.data.get('is_passed')
+        if not isinstance(is_passed, bool):
+            return Response(
+                {'error': 'is_passed alanı true veya false olmalıdır.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        assigned_new_level = str(request.data.get('assigned_new_level') or '').strip().upper()
+        valid_levels = {value for value, _label in CEFR_LEVEL_CHOICES}
+        if assigned_new_level not in valid_levels:
+            return Response(
+                {'error': 'assigned_new_level A1, A2, B1, B2, C1 veya C2 olmalıdır.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        score_values = [score for score in parsed_scores.values() if score is not None]
+        average_score = round(sum(score_values) / len(score_values), 2)
+        instructor_notes = str(request.data.get('instructor_notes') or '').strip()
+
+        with transaction.atomic():
+            locked_profile = StudentProfile.objects.select_for_update().get(pk=profile.pk)
+            evaluated_level = str(locked_profile.level or '').strip().upper()
+            if evaluated_level not in valid_levels:
+                return Response(
+                    {'error': 'Öğrencinin mevcut kur bilgisi geçersiz.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            evaluation = StudentLevelEvaluation.objects.create(
+                student=student,
+                instructor=request.user,
+                evaluated_level=evaluated_level,
+                average_score=average_score,
+                is_passed=is_passed,
+                assigned_new_level=assigned_new_level,
+                instructor_notes=instructor_notes,
+                **parsed_scores,
+            )
+            locked_profile.level = assigned_new_level
+            locked_profile.save(update_fields=['level'])
+
+        return Response({
+            'status': 'success',
+            'message': 'Karne kaydedildi ve öğrenci seviyesi güncellendi.',
+            'evaluation_id': evaluation.id,
+            'evaluated_level': evaluation.evaluated_level,
+            'average_score': evaluation.average_score,
+            'is_passed': evaluation.is_passed,
+            'assigned_new_level': evaluation.assigned_new_level,
+        }, status=status.HTTP_201_CREATED)
 
 # 2. EĞİTMENİN BEKLEYEN YAZMA SINAVLARINI LİSTELEME API'Sİ
 class InstructorPendingSubmissionsView(APIView):

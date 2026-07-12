@@ -1,5 +1,14 @@
 from django.contrib import admin
-from .models import Question, LevelExam, StudentExamResult, StudentExamSession, StudentAdaptiveAnswer, StudentExamAssignment, StudentAnswer
+from .models import (
+    Question,
+    LevelExam,
+    StudentExamResult,
+    StudentExamSession,
+    StudentAdaptiveAnswer,
+    StudentExamAssignment,
+    StudentAnswer,
+    StudentLevelEvaluation,
+)
 
 
 @admin.register(Question)
@@ -69,3 +78,27 @@ class StudentAnswerAdmin(admin.ModelAdmin):
     search_fields = ('student__username', 'student__first_name', 'student__last_name', 'text_answer')
     readonly_fields = ('submitted_at',)
     ordering = ('-submitted_at',)
+
+
+@admin.register(StudentLevelEvaluation)
+class StudentLevelEvaluationAdmin(admin.ModelAdmin):
+    list_display = (
+        'student',
+        'instructor',
+        'evaluated_level',
+        'average_score',
+        'is_passed',
+        'assigned_new_level',
+        'created_at',
+    )
+    list_filter = ('evaluated_level', 'assigned_new_level', 'is_passed', 'created_at')
+    search_fields = (
+        'student__username',
+        'student__first_name',
+        'student__last_name',
+        'instructor__username',
+        'instructor__first_name',
+        'instructor__last_name',
+    )
+    readonly_fields = ('created_at',)
+    ordering = ('-created_at', '-id')

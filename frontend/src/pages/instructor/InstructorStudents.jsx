@@ -1,12 +1,25 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useState, useEffect } from 'react';
 import InstructorSidebar from './InstructorSidebar';
+import EvaluationModal from './EvaluationModal';
 import { api } from '../../services/AdminExamApi';
 import {
-  Users, BarChart2, Paperclip, X, CheckCircle, UploadCloud, CheckSquare
+  Users, BarChart2, Paperclip, X, CheckCircle, UploadCloud, CheckSquare,
+  AlertCircle, Award, Loader2
 } from 'lucide-react';
 
 // eslint-disable-next-line react/prop-types
 const ProgressBar = ({ label, value }) => {
+  if (value === null || value === undefined) {
+    return (
+      <div className="mb-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4">
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-sm font-bold text-slate-700">{label}</span>
+          <span className="text-xs font-bold text-slate-400">Sınav tamamlanmadı</span>
+        </div>
+      </div>
+    );
+  }
+
   let colorClass = 'bg-blue-500';
   if (value < 50) colorClass = 'bg-red-500';
   else if (value >= 85) colorClass = 'bg-emerald-500';
@@ -32,32 +45,70 @@ const InstructorStudents = () => {
   const [availableExams, setAvailableExams] = useState([]);
   const [selectedExamIds, setSelectedExamIds] = useState([]);
   const [students, setStudents] = useState([]);
+  const [evaluationData, setEvaluationData] = useState(null);
+  const [evaluationLoading, setEvaluationLoading] = useState(false);
+  const [evaluationError, setEvaluationError] = useState('');
+  const [isEvaluationModalOpen, setIsEvaluationModalOpen] = useState(false);
+  const [toast, setToast] = useState({ message: '', type: 'success' });
+
+  const fetchStudents = useCallback(async () => {
+    try {
+      const response = await api.get('instructor-dashboard-summary/');
+      if (response.status === 200) {
+        setStudents(response.data.student_list || []);
+      }
+    } catch (error) {
+      console.error("Öğrenciler çekilirken hata oluştu:", error);
+    }
+  }, []);
+
+  const fetchExams = useCallback(async () => {
+    try {
+      const res = await api.get('exams/admin/list/');
+      setAvailableExams(Array.isArray(res.data) ? res.data : []);
+    } catch (err) {
+      console.error("Sınavlar yüklenirken hata:", err);
+    }
+  }, []);
 
   useEffect(() => {
-    // Sadece yetkili olunan sınavları listele
-    const fetchExams = async () => {
-      try {
-        const res = await api.get('exams/admin/list/');
-        setAvailableExams(res.data);
-      } catch (err) {
-        console.error("Sınavlar yüklenirken hata:", err);
-      }
-    };
-
-    const fetchStudents = async () => {
-      try {
-        const response = await api.get('instructor-dashboard-summary/');
-        if (response.status === 200) {
-          setStudents(response.data.student_list);
-        }
-      } catch (error) {
-        console.error("Öğrenciler çekilirken hata oluştu:", error);
-      }
-    };
-
     fetchExams();
     fetchStudents();
-  }, []);
+  }, [fetchExams, fetchStudents]);
+
+  const showToast = (message, type = 'success') => {
+    setToast({ message, type });
+    window.setTimeout(() => setToast({ message: '', type: 'success' }), 4000);
+  };
+
+  const handleOpenAnalysis = async (student) => {
+    setSelectedStudentForStats(student);
+    setEvaluationData(null);
+    setEvaluationError('');
+    setEvaluationLoading(true);
+
+    try {
+      const response = await api.get(`exams/instructor/student-evaluation/${student.id}/`);
+      setEvaluationData(response.data);
+    } catch (error) {
+      setEvaluationError(
+        error.response?.data?.error || 'Öğrenci değerlendirme bilgileri yüklenemedi.'
+      );
+    } finally {
+      setEvaluationLoading(false);
+    }
+  };
+
+  const handleEvaluationSuccess = async (result) => {
+    await fetchStudents();
+    setIsEvaluationModalOpen(false);
+    setSelectedStudentForStats(null);
+    setEvaluationData(null);
+    showToast(
+      `Karne kaydedildi. Öğrencinin yeni seviyesi: ${result.assigned_new_level}`,
+      'success'
+    );
+  };
 
   const handleAssignTask = (e) => {
     e.preventDefault();
@@ -85,8 +136,19 @@ const InstructorStudents = () => {
     }
   };
 
+  const coreScoresComplete = evaluationData
+    ? ['grammar_score', 'reading_score', 'listening_score', 'writing_score']
+      .every((field) => evaluationData.scores?.[field] !== null && evaluationData.scores?.[field] !== undefined)
+    : false;
+
   return (
     <div className="flex min-h-[85vh] bg-slate-50 w-full relative z-10">
+      {toast.message && (
+        <div className={`fixed right-6 top-6 z-[90] flex max-w-md items-center gap-3 rounded-2xl border px-5 py-4 text-sm font-bold shadow-2xl ${toast.type === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-rose-200 bg-rose-50 text-rose-700'}`}>
+          {toast.type === 'success' ? <CheckCircle className="h-5 w-5" /> : <AlertCircle className="h-5 w-5" />}
+          {toast.message}
+        </div>
+      )}
       <InstructorSidebar />
       <main className="flex-1 p-8 lg:p-12 overflow-y-auto">
         <div className="max-w-6xl mx-auto space-y-8">
@@ -124,7 +186,7 @@ const InstructorStudents = () => {
 
                   <div className="flex gap-3 mt-auto">
                     <button
-                      onClick={() => setSelectedStudentForStats(student)}
+                      onClick={() => handleOpenAnalysis(student)}
                       className="flex-1 flex justify-center items-center gap-2 px-4 py-2.5 bg-blue-50 text-blue-700 hover:bg-blue-600 hover:text-white font-bold rounded-xl transition-colors text-sm"
                     >
                       <BarChart2 className="w-4 h-4" />
@@ -158,28 +220,80 @@ const InstructorStudents = () => {
       {/* MODAL 1: Gelişim Analizi */}
       {selectedStudentForStats && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200">
-            <div className="p-6 border-b border-slate-100 flex justify-between items-center bg-slate-50">
+          <div className="flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between border-b border-slate-100 bg-gradient-to-r from-blue-50 to-indigo-50 p-6">
               <div>
-                <h3 className="text-xl font-bold text-slate-800 flex items-center gap-2">
-                  <BarChart2 className="w-5 h-5 text-blue-600" />
-                  Gelişim Analizi
+                <h3 className="flex items-center gap-2 text-xl font-black text-slate-900">
+                  <BarChart2 className="h-5 w-5 text-blue-600" />
+                  Modül Notları ve Kur Analizi
                 </h3>
-                <p className="text-sm text-slate-500 font-medium mt-1">{selectedStudentForStats.ad} {selectedStudentForStats.soyad}</p>
+                <p className="mt-1 text-sm font-medium text-slate-500">{selectedStudentForStats.ad} {selectedStudentForStats.soyad}</p>
               </div>
-              <button onClick={() => setSelectedStudentForStats(null)} className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-200 rounded-lg transition-colors">
-                <X className="w-5 h-5" />
+              <button onClick={() => setSelectedStudentForStats(null)} className="rounded-xl p-2 text-slate-400 transition hover:bg-white hover:text-slate-700" aria-label="Analiz penceresini kapat">
+                <X className="h-5 w-5" />
               </button>
             </div>
-            <div className="p-8">
-              <ProgressBar label="Gramer (Dilbilgisi)" value={selectedStudentForStats.stats?.gramer || 0} />
-              <ProgressBar label="Okuma (Reading)" value={selectedStudentForStats.stats?.okuma || 0} />
-              <ProgressBar label="Dinleme (Listening)" value={selectedStudentForStats.stats?.dinleme || 0} />
-              <ProgressBar label="Yazma (Writing)" value={selectedStudentForStats.stats?.yazma || 0} />
+
+            <div className="overflow-y-auto p-7">
+              {evaluationLoading && (
+                <div className="flex min-h-72 flex-col items-center justify-center text-indigo-600">
+                  <Loader2 className="h-10 w-10 animate-spin" />
+                  <p className="mt-4 text-sm font-bold">Modül sonuçları hazırlanıyor...</p>
+                </div>
+              )}
+
+              {!evaluationLoading && evaluationError && (
+                <div className="rounded-2xl border border-rose-200 bg-rose-50 p-5 text-rose-700">
+                  <div className="flex items-center gap-2 font-black"><AlertCircle className="h-5 w-5" />Veriler yüklenemedi</div>
+                  <p className="mt-2 text-sm font-medium">{evaluationError}</p>
+                  <button type="button" onClick={() => handleOpenAnalysis(selectedStudentForStats)} className="mt-4 rounded-xl bg-rose-600 px-4 py-2 text-sm font-bold text-white">Tekrar Dene</button>
+                </div>
+              )}
+
+              {!evaluationLoading && evaluationData && (
+                <>
+                  <div className="mb-6 grid grid-cols-2 gap-4">
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                      <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Mevcut Kur</p>
+                      <p className="mt-1 text-2xl font-black text-slate-900">{evaluationData.evaluated_level || '—'}</p>
+                    </div>
+                    <div className="rounded-2xl bg-indigo-600 p-4 text-white shadow-lg shadow-indigo-100">
+                      <p className="text-xs font-bold uppercase tracking-wide text-indigo-200">Modül Ortalaması</p>
+                      <p className="mt-1 text-2xl font-black">{evaluationData.average_score === null ? '—' : `%${evaluationData.average_score}`}</p>
+                    </div>
+                  </div>
+
+                  <ProgressBar label="Gramer (Dilbilgisi)" value={evaluationData.scores?.grammar_score} />
+                  <ProgressBar label="Okuma (Reading)" value={evaluationData.scores?.reading_score} />
+                  <ProgressBar label="Dinleme (Listening)" value={evaluationData.scores?.listening_score} />
+                  <ProgressBar label="Yazma (Writing)" value={evaluationData.scores?.writing_score} />
+
+                  <div className="mt-5 rounded-2xl border border-dashed border-violet-300 bg-violet-50 p-4">
+                    <div className="flex items-center gap-3">
+                      <Award className="h-5 w-5 text-violet-600" />
+                      <div>
+                        <p className="text-sm font-black text-violet-800">Konuşma Sınavı</p>
+                        <p className="text-xs font-medium text-violet-600">
+                          {evaluationData.scores?.speaking_score === null ? 'Sınav yapılmadı; değerlendirme sırasında elle not girebilirsiniz.' : `%${evaluationData.scores.speaking_score}`}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {!coreScoresComplete && (
+                    <p className="mt-4 rounded-xl bg-amber-50 p-3 text-xs font-bold text-amber-700">Karne oluşturmak için dört temel modül sınavının tamamlanması gerekir.</p>
+                  )}
+                </>
+              )}
             </div>
-            <div className="p-6 border-t border-slate-100 bg-slate-50 flex justify-end">
-              <button onClick={() => setSelectedStudentForStats(null)} className="px-6 py-2.5 bg-slate-800 hover:bg-slate-900 text-white font-bold rounded-xl transition-colors text-sm">
+
+            <div className="flex justify-end gap-3 border-t border-slate-100 bg-slate-50 p-5">
+              <button onClick={() => setSelectedStudentForStats(null)} className="rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-slate-100">
                 Kapat
+              </button>
+              <button onClick={() => setIsEvaluationModalOpen(true)} disabled={!coreScoresComplete || evaluationLoading} className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-black text-white shadow-md transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-40">
+                <Award className="h-4 w-4" />
+                Kur Değerlendirmesini Tamamla
               </button>
             </div>
           </div>
@@ -326,6 +440,14 @@ const InstructorStudents = () => {
           </div>
         </div>
       )}
+
+      <EvaluationModal
+        isOpen={isEvaluationModalOpen}
+        onClose={() => setIsEvaluationModalOpen(false)}
+        student={selectedStudentForStats}
+        evaluation={evaluationData}
+        onSuccess={handleEvaluationSuccess}
+      />
 
     </div>
   );
