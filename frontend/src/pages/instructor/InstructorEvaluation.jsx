@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
+import { useState, useEffect } from 'react';
+import { api } from '../../services/AdminExamApi';
 import InstructorSidebar from './InstructorSidebar';
 
 const InstructorEvaluation = () => {
@@ -11,11 +11,7 @@ const InstructorEvaluation = () => {
   const fetchPendingWritings = async () => {
     try {
       setLoading(true);
-      const response = await axios.get('http://127.0.0.1:8000/api/exams/instructor/pending-writings/', {
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('access_token') || localStorage.getItem('access')}`
-        }
-      });
+      const response = await api.get('exams/instructor/pending-writings/');
       setPendingTasks(response.data);
     } catch (error) {
       console.error("Bekleyen görevler yüklenirken hata oluştu:", error);
@@ -33,13 +29,9 @@ const InstructorEvaluation = () => {
     setSubmitting(prev => ({ ...prev, [answerId]: true }));
 
     try {
-      const response = await axios.post('http://127.0.0.1:8000/api/exams/instructor/submit-grade/', {
+      const response = await api.post('exams/instructor/submit-grade/', {
         answer_id: answerId,
         is_writing_successful: isSuccessful
-      }, {
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('access_token') || localStorage.getItem('access')}`
-        }
       });
 
       const data = response.data;
@@ -103,7 +95,7 @@ const InstructorEvaluation = () => {
                   <div className="p-6 flex-1 bg-white">
                     <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">Soru Detayı</h4>
                     <p className="text-slate-700 text-sm font-medium mb-4 bg-slate-50 p-3 rounded-lg border border-slate-100 italic">
-                      "{task.question_text}"
+                      &quot;{task.question_text}&quot;
                     </p>
 
                     <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">Öğrencinin Cevabı</h4>

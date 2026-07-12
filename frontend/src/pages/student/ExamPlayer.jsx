@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import axios from 'axios';
+import { api } from '../../services/AdminExamApi';
 import { Loader2, ChevronRight, AlertCircle, Clock, Volume2, BookOpen } from 'lucide-react';
 
 const ExamPlayer = () => {
@@ -15,20 +15,45 @@ const ExamPlayer = () => {
     const [error, setError] = useState('');
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [timeLeft, setTimeLeft] = useState(0);
-
-    const getAuthHeader = () => ({
-        Authorization: `Bearer ${localStorage.getItem('access_token') || localStorage.getItem('access')}`
-    });
+    const answersRef = useRef({});
+    const isSubmittingRef = useRef(false);
+    const isMountedRef = useRef(true);
+    const timerRef = useRef(null);
+    const handleSubmitExamRef = useRef(null);
 
     useEffect(() => {
+        isMountedRef.current = true;
+
+        return () => {
+            isMountedRef.current = false;
+            if (timerRef.current) {
+                clearInterval(timerRef.current);
+                timerRef.current = null;
+            }
+        };
+    }, []);
+
+    useEffect(() => {
+        let isFetchActive = true;
+
         const fetchExamData = async () => {
             try {
-                const response = await axios.get(`http://127.0.0.1:8000/api/exams/student/get-exam-questions/${id}/`, {
-                    headers: getAuthHeader()
-                });
+                const token = localStorage.getItem('access_token') || localStorage.getItem('access');
+                if (!token) {
+                    throw new Error('Oturum bilgisi bulunamadı. Lütfen tekrar giriş yapın.');
+                }
 
-                setExam(response.data.exam);
-                const fetchedQuestions = response.data.questions || [];
+                const response = await api.get(`exams/student/get-exam-questions/${id}/`);
+                const responseData = response?.data;
+                if (!responseData || typeof responseData !== 'object' || !responseData.exam) {
+                    throw new TypeError('Sınav API yanıtı beklenen formatta değil.');
+                }
+
+                if (!isFetchActive || !isMountedRef.current) return;
+                setExam(responseData.exam);
+                const fetchedQuestions = Array.isArray(responseData.questions)
+                    ? responseData.questions
+                    : [];
                 // KESİNLİKLE DOĞRU CEVAPLARI GİZLE (Frontend tarafında objeden kaldırıyoruz ki yanlışlıkla sızmasın)
                 const sanitizedQuestions = fetchedQuestions.map(q => {
                     const safeQ = { ...q };
@@ -37,36 +62,54 @@ const ExamPlayer = () => {
                 });
                 setQuestions(sanitizedQuestions);
 
-                if (response.data.exam && response.data.exam.duration) {
-                    setTimeLeft(response.data.exam.duration * 60);
+                const duration = Number(responseData.exam.duration);
+                if (Number.isFinite(duration) && duration > 0) {
+                    setTimeLeft(duration * 60);
                 }
             } catch (err) {
                 console.error(err);
-                setError('Sınav verileri yüklenirken bir sorun oluştu.');
+                if (isFetchActive && isMountedRef.current) {
+                    setError(
+                        err.response?.data?.error ||
+                        err.message ||
+                        'Sınav verileri yüklenirken bir sorun oluştu.'
+                    );
+                }
             } finally {
-                setIsLoading(false);
+                if (isFetchActive && isMountedRef.current) {
+                    setIsLoading(false);
+                }
             }
         };
         fetchExamData();
+
+        return () => {
+            isFetchActive = false;
+        };
     }, [id]);
 
     // Timer logic
     useEffect(() => {
-        let timer;
-        if (!isLoading && !error && timeLeft > 0) {
-            timer = setInterval(() => {
+        if (!isLoading && !error && !timerRef.current) {
+            timerRef.current = setInterval(() => {
                 setTimeLeft((prev) => {
                     if (prev <= 1) {
-                        clearInterval(timer);
-                        handleSubmitExam();
+                        clearInterval(timerRef.current);
+                        timerRef.current = null;
+                        setTimeout(() => handleSubmitExamRef.current?.(), 0);
                         return 0;
                     }
                     return prev - 1;
                 });
             }, 1000);
         }
-        return () => clearInterval(timer);
-    }, [isLoading, error, timeLeft]);
+        return () => {
+            if (timerRef.current) {
+                clearInterval(timerRef.current);
+                timerRef.current = null;
+            }
+        };
+    }, [isLoading, error]);
 
     const formatTime = (seconds) => {
         const m = Math.floor(seconds / 60);
@@ -76,7 +119,11 @@ const ExamPlayer = () => {
 
     const handleOptionSelect = (option) => {
         const qId = questions[currentQuestionIndex].id;
-        setAnswers(prev => ({ ...prev, [qId]: option }));
+        setAnswers(prev => {
+            const nextAnswers = { ...prev, [qId]: option };
+            answersRef.current = nextAnswers;
+            return nextAnswers;
+        });
     };
 
     const handleNext = () => {
@@ -94,29 +141,37 @@ const ExamPlayer = () => {
     };
 
     const handleSubmitExam = async () => {
-        if (isSubmitting) return;
+        if (isSubmittingRef.current) return;
+        isSubmittingRef.current = true;
         setIsSubmitting(true);
 
         // answers format: list of obj { question_id, selected_option }
-        const answersList = Object.keys(answers).map(qId => ({
-            question_id: parseInt(qId),
-            selected_option: answers[qId]
+        const answersList = Object.keys(answersRef.current).map(qId => ({
+            question_id: parseInt(qId, 10),
+            selected_option: answersRef.current[qId]
         }));
 
         try {
-            await axios.post(`http://127.0.0.1:8000/api/exams/submit-static-exam/${id}/`, {
-                exam_id: id,
+            await api.post(`exams/submit-static-exam/${id}/`, {
                 answers: answersList
-            }, {
-                headers: getAuthHeader()
             });
-            navigate('/aktif-sinavlarim');
+            if (timerRef.current) {
+                clearInterval(timerRef.current);
+                timerRef.current = null;
+            }
+            alert('Sınavınız başarıyla tamamlandı.');
+            navigate('/ogrenci-panel', { replace: true });
         } catch (err) {
             console.error(err);
-            setError('Sınav gönderilirken bir hata oluştu.');
-            setIsSubmitting(false);
+            isSubmittingRef.current = false;
+            if (isMountedRef.current) {
+                setError(err.response?.data?.error || 'Sınav gönderilirken bir hata oluştu.');
+                setIsSubmitting(false);
+            }
         }
     };
+
+    handleSubmitExamRef.current = handleSubmitExam;
 
     if (isLoading) {
         return (

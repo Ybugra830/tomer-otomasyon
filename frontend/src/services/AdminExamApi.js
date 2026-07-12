@@ -4,10 +4,12 @@ const api = axios.create({
   baseURL: 'http://localhost:8000/api/',
 });
 
+let isHandlingUnauthorized = false;
+
 // Request interceptor to attach JWT token
 api.interceptors.request.use(
   (config) => {
-    const token = localStorage.getItem('access');
+    const token = localStorage.getItem('access_token') || localStorage.getItem('access');
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
@@ -22,15 +24,35 @@ api.interceptors.request.use(
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response && error.response.status === 401) {
-      alert("Oturum süreniz doldu, lütfen tekrar giriş yapın.");
-      localStorage.removeItem('access');
-      localStorage.removeItem('refresh');
-      window.location.href = '/login';
+    const requestHeaders = error.config?.headers;
+    const authorizationHeader =
+      requestHeaders?.get?.('Authorization') ||
+      requestHeaders?.Authorization ||
+      requestHeaders?.authorization ||
+      '';
+    const sentToken = typeof authorizationHeader === 'string'
+      ? authorizationHeader.replace(/^Bearer\s+/i, '').trim()
+      : '';
+    const requestHadToken = Boolean(
+      sentToken && !['undefined', 'null'].includes(sentToken.toLowerCase())
+    );
+
+    if (error.response?.status === 401 && requestHadToken && !isHandlingUnauthorized) {
+      isHandlingUnauthorized = true;
+      ['access', 'access_token', 'refresh', 'refresh_token'].forEach((key) => {
+        localStorage.removeItem(key);
+      });
+
+      if (window.location.pathname !== '/login') {
+        alert("Oturum süreniz doldu, lütfen tekrar giriş yapın.");
+        window.location.replace('/login');
+      }
     }
     return Promise.reject(error);
   }
 );
+
+export { api };
 
 // --- Admin Exam Endpoints ---
 

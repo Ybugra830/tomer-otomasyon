@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import InstructorSidebar from './InstructorSidebar';
 import { Megaphone, Clock, PlusCircle, CheckCircle } from 'lucide-react';
-import axios from 'axios';
+import { api } from '../../services/AdminExamApi';
 
 const InstructorAnnouncements = () => {
   const [announcements, setAnnouncements] = useState([]);
@@ -11,10 +11,7 @@ const InstructorAnnouncements = () => {
 
   const fetchAnnouncements = async () => {
     try {
-      const token = localStorage.getItem('access_token') || localStorage.getItem('access');
-      const config = { headers: { Authorization: `Bearer ${token}` } };
-
-      const res = await axios.get('http://127.0.0.1:8000/api/communications/instructor/announcements/', config);
+      const res = await api.get('communications/instructor/announcements/');
       setAnnouncements(res.data);
     } catch (err) {
       console.error(err);
@@ -33,14 +30,7 @@ const InstructorAnnouncements = () => {
     }
 
     try {
-      const token = localStorage.getItem('access_token') || localStorage.getItem('access');
-      const config = { headers: { Authorization: `Bearer ${token}` } };
-
-      await axios.post(
-        'http://127.0.0.1:8000/api/communications/instructor/announcements/',
-        { title, content },
-        config
-      );
+      await api.post('communications/instructor/announcements/', { title, content });
 
       setStatusMessage({ text: 'Duyuru başarıyla oluşturuldu!', type: 'success' });
       setTitle('');

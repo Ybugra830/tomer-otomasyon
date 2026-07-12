@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import axios from 'axios';
+import { api } from '../../services/AdminExamApi';
 import { Users, FileText, MessageSquare, Send } from 'lucide-react';
 import InstructorSidebar from './InstructorSidebar';
 
@@ -19,11 +19,7 @@ const InstructorDashboard = () => {
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const response = await axios.get('http://127.0.0.1:8000/api/instructor-dashboard-summary/', {
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem('access_token') || localStorage.getItem('access')}`
-          }
-        });
+        const response = await api.get('instructor-dashboard-summary/');
         if (response.status === 200) {
           setStatsData(response.data.stats);
           setStudents(response.data.student_list);

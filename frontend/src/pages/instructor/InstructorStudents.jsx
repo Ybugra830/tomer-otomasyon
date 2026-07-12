@@ -1,10 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import InstructorSidebar from './InstructorSidebar';
-import axios from 'axios';
+import { api } from '../../services/AdminExamApi';
 import {
   Users, BarChart2, Paperclip, X, CheckCircle, UploadCloud, CheckSquare
 } from 'lucide-react';
 
+// eslint-disable-next-line react/prop-types
 const ProgressBar = ({ label, value }) => {
   let colorClass = 'bg-blue-500';
   if (value < 50) colorClass = 'bg-red-500';
@@ -36,10 +37,7 @@ const InstructorStudents = () => {
     // Sadece yetkili olunan sınavları listele
     const fetchExams = async () => {
       try {
-        const token = localStorage.getItem('access_token') || localStorage.getItem('access');
-        const res = await axios.get('http://127.0.0.1:8000/api/exams/admin/list/', {
-          headers: { Authorization: `Bearer ${token}` }
-        });
+        const res = await api.get('exams/admin/list/');
         setAvailableExams(res.data);
       } catch (err) {
         console.error("Sınavlar yüklenirken hata:", err);
@@ -48,12 +46,7 @@ const InstructorStudents = () => {
 
     const fetchStudents = async () => {
       try {
-        const token = localStorage.getItem('access_token') || localStorage.getItem('access');
-        const response = await axios.get('http://127.0.0.1:8000/api/instructor-dashboard-summary/', {
-          headers: {
-            Authorization: `Bearer ${token}`
-          }
-        });
+        const response = await api.get('instructor-dashboard-summary/');
         if (response.status === 200) {
           setStudents(response.data.student_list);
         }
@@ -79,12 +72,9 @@ const InstructorStudents = () => {
       return;
     }
     try {
-      const token = localStorage.getItem('access_token') || localStorage.getItem('access');
-      await axios.post('http://127.0.0.1:8000/api/exams/instructor/assign-exams/', {
+      await api.post('exams/instructor/assign-exams/', {
         student_id: selectedStudentForExamAssign.id,
         exam_ids: selectedExamIds
-      }, {
-        headers: { Authorization: `Bearer ${token}` }
       });
       alert("Sınavlar başarıyla atandı!");
       setSelectedStudentForExamAssign(null);

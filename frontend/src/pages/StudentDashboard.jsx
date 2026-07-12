@@ -1,58 +1,60 @@
-import React, { useState, useEffect } from 'react';
-import { useSelector } from 'react-redux';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
+import { api } from '../services/AdminExamApi';
 import {
   BookOpen,
   Headphones,
   PenTool,
   FileText,
   Clock,
-  HelpCircle,
-  Lock
+  HelpCircle
 } from 'lucide-react';
 import StudentSidebar from '../components/StudentSidebar';
 const StudentDashboard = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [availableExams, setAvailableExams] = useState([]);
-  const [studentLanguage, setStudentLanguage] = useState('');
   const [realLevel, setRealLevel] = useState('');
 
   useEffect(() => {
+    const token = localStorage.getItem('access_token') || localStorage.getItem('access');
+    if (!token) return undefined;
+
+    let isActive = true;
+
     const fetchDashboardData = async () => {
       try {
-        const token = localStorage.getItem('access_token') || localStorage.getItem('access');
-        const headers = { Authorization: `Bearer ${token}` };
-
         console.log("Sınavlar çekilmeye başlanıyor... Token mevcut:", !!token);
 
         // 1. Profil Bilgisini Al
         try {
-          const profileRes = await axios.get('http://127.0.0.1:8000/api/accounts/profile/', { headers });
-          const stLang = profileRes.data?.language?.toLowerCase();
-          if (stLang) setStudentLanguage(stLang);
-          if (profileRes.data && profileRes.data.kesinSeviye) {
+          const profileRes = await api.get('accounts/profile/');
+          if (isActive && profileRes.data?.kesinSeviye) {
             setRealLevel(profileRes.data.kesinSeviye.toUpperCase());
           }
         } catch (pErr) {
           console.error("Profil çekilirken hata oluştu ama devam ediliyor:", pErr);
+          if (pErr.response?.status === 401) return;
         }
 
         // 2. Atanan Sınavları Al (Zorunlu ve Net İstek)
         // URL sonundaki eğik çizgiye (/) ve adrese dikkat edin!
-        const examsRes = await axios.get('http://127.0.0.1:8000/api/exams/student/available-exams/', { headers });
+        const examsRes = await api.get('exams/student/available-exams/');
         console.log("Backend'den gelen ham sınav verisi:", examsRes.data);
 
-        const rawExams = examsRes.data || [];
-        setAvailableExams(rawExams);
+        const rawExams = Array.isArray(examsRes.data) ? examsRes.data : [];
+        if (isActive) setAvailableExams(rawExams);
 
       } catch (error) {
         console.error('Sınav verileri eğitmen havuzundan çekilemedi! Detay:', error);
       }
     };
     fetchDashboardData();
+
+    return () => {
+      isActive = false;
+    };
   }, []);
 
   // DİNAMİK İSİM
@@ -64,23 +66,6 @@ const StudentDashboard = () => {
     if (authUser?.username) return authUser.username;
     return localStorage.getItem('studentName') || 'Öğrenci';
   })();
-
-  const renderBadge = (isLocked, isModuleCompleted, isFullyLocked) => {
-    if (isFullyLocked) {
-      return <span className="px-3 py-1 bg-emerald-100 text-emerald-700 text-xs font-bold uppercase tracking-wider rounded-full shadow-sm">Tamamlandı</span>;
-    }
-    if (isModuleCompleted) {
-      return (
-        <span className="flex items-center gap-1.5 px-3 py-1 bg-slate-100 text-slate-600 text-xs font-bold uppercase tracking-wider rounded-full border border-slate-200">
-          <Clock className="w-3.5 h-3.5" /> DEĞERLENDİRİLİYOR
-        </span>
-      );
-    }
-    if (isLocked) {
-      return <span className="px-3 py-1 bg-slate-200 text-slate-500 text-xs font-bold uppercase tracking-wider rounded-full shadow-sm">Kilitli</span>;
-    }
-    return <span className="px-3 py-1 bg-emerald-100 text-emerald-700 text-xs font-bold uppercase tracking-wider rounded-full shadow-sm">Hazır</span>;
-  };
 
   // Dinamik olarak backend'den islenen statuler kullanildigi icin statik liste silindi
 

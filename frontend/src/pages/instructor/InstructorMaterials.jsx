@@ -1,15 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import InstructorSidebar from './InstructorSidebar';
 import { UploadCloud, FileText, Send, CheckCircle2, Headphones, PlayCircle, Link2 } from 'lucide-react';
-import axios from 'axios';
+import { api } from '../../services/AdminExamApi';
 
 const InstructorMaterials = () => {
   const location = useLocation();
-  const getAuthHeader = () => ({
-    Authorization: `Bearer ${localStorage.getItem('access_token') || localStorage.getItem('access')}`
-  });
-
+  const preSelectedStudent = location.state?.preSelectedStudent;
   // Form State'leri
   const [title, setTitle] = useState('');
   const [materialType, setMaterialType] = useState('pdf');
@@ -29,21 +26,21 @@ const InstructorMaterials = () => {
 
   // Dashboard'dan preSelect ile yönlendirdiyse
   useEffect(() => {
-    if (location.state && location.state.preSelectedStudent) {
+    if (preSelectedStudent) {
       setTargetType('individual');
     }
-  }, [location]);
+  }, [preSelectedStudent]);
 
   // Öğrenci listesini API'den çek
   useEffect(() => {
     const fetchStudents = async () => {
       try {
-        const res = await axios.get('http://127.0.0.1:8000/api/education/instructor/students/', { headers: getAuthHeader() });
+        const res = await api.get('education/instructor/students/');
         setStudents(res.data);
 
         // Eğer preSelectedStudent ismi geldiyse eşleştir
-        if (location.state?.preSelectedStudent && res.data.length > 0) {
-          const found = res.data.find(s => s.full_name === location.state.preSelectedStudent);
+        if (preSelectedStudent && res.data.length > 0) {
+          const found = res.data.find(s => s.full_name === preSelectedStudent);
           if (found) setSelectedStudentId(String(found.id));
         }
       } catch (err) {
@@ -51,12 +48,12 @@ const InstructorMaterials = () => {
       }
     };
     fetchStudents();
-  }, []);
+  }, [preSelectedStudent]);
 
   // Arşivi API'den çek
   const fetchArchive = async () => {
     try {
-      const res = await axios.get('http://127.0.0.1:8000/api/education/instructor/archive/', { headers: getAuthHeader() });
+      const res = await api.get('education/instructor/archive/');
       setArchive(res.data);
     } catch (err) {
       console.error('Arşiv çekilemedi:', err);
@@ -101,10 +98,8 @@ const InstructorMaterials = () => {
     formData.append('file', file);
 
     try {
-      const token = localStorage.getItem('access') || localStorage.getItem('access_token');
-      const res = await axios.post('http://127.0.0.1:8000/api/education/instructor/upload/', formData, {
+      const res = await api.post('education/instructor/upload/', formData, {
         headers: {
-          Authorization: `Bearer ${token}`,
           'Content-Type': 'multipart/form-data'
         }
       });

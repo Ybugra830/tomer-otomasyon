@@ -1,24 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import InstructorSidebar from './InstructorSidebar';
 import { Video, Share2, StopCircle, CheckCircle } from 'lucide-react';
-import axios from 'axios';
+import { api } from '../../services/AdminExamApi';
 
 const InstructorLiveClass = () => {
     const [meetLink, setMeetLink] = useState('');
     const [activeLive, setActiveLive] = useState(null);
     const [statusMessage, setStatusMessage] = useState({ text: '', type: '' });
 
-    const getAuthHeader = () => {
-        const token = localStorage.getItem('access_token') || localStorage.getItem('access');
-        if (!token) console.error("CRITICAL: Token localStorage'da bulunamadı!");
-        return { Authorization: `Bearer ${token}` };
-    };
-
     const fetchActiveLive = async () => {
         try {
-            const res = await axios.get('http://127.0.0.1:8000/api/education/instructor/live-class/', {
-                headers: getAuthHeader()
-            });
+            const res = await api.get('education/instructor/live-class/');
             if (res.data.is_active) {
                 setActiveLive(res.data);
             } else {
@@ -42,33 +34,25 @@ const InstructorLiveClass = () => {
         if (!meetLink) return;
 
         try {
-            const res = await axios.post(
-                'http://127.0.0.1:8000/api/education/instructor/live-class/',
-                { meet_link: meetLink },
-                { headers: getAuthHeader() }
-            );
+            const res = await api.post('education/instructor/live-class/', { meet_link: meetLink });
 
             setStatusMessage({ text: res.data.message || 'Canlı ders başarıyla yayınlandı!', type: 'success' });
             setMeetLink('');
             fetchActiveLive();
 
             setTimeout(() => setStatusMessage({ text: '', type: '' }), 5000);
-        } catch (err) {
+        } catch {
             setStatusMessage({ text: 'Link yayınlanırken bir hata oluştu.', type: 'error' });
         }
     };
 
     const endLiveClass = async () => {
         try {
-            await axios.patch(
-                'http://127.0.0.1:8000/api/education/instructor/live-class/',
-                {},
-                { headers: getAuthHeader() }
-            );
+            await api.patch('education/instructor/live-class/', {});
             setStatusMessage({ text: 'Yayın başarıyla sonlandırıldı.', type: 'success' });
             setActiveLive(null);
             setTimeout(() => setStatusMessage({ text: '', type: '' }), 5000);
-        } catch (err) {
+        } catch {
             setStatusMessage({ text: 'Yayın sonlandırılamadı.', type: 'error' });
         }
     };
@@ -110,7 +94,7 @@ const InstructorLiveClass = () => {
                                 onClick={openGoogleMeet}
                                 className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 px-6 rounded-xl flex items-center justify-center gap-2 transition-all shadow-md hover:shadow-lg"
                             >
-                                Google Meet'i Aç
+                                Google Meet&apos;i Aç
                             </button>
                         </div>
 

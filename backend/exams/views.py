@@ -5,6 +5,8 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework import status
 from django.shortcuts import get_object_or_404
+from django.db import transaction
+from django.core.exceptions import ObjectDoesNotExist
 
 from .models import LevelExam, Question, StudentExamSession, StudentAdaptiveAnswer, StudentExamAssignment
 from api.models import Seviye
@@ -105,6 +107,19 @@ def _resolve_level(level_input):
         return obj
     else:
         return Seviye.objects.filter(id=level_input).first()
+
+
+def _get_instructor_branch_safe(user):
+    """Return the instructor's canonical branch without guessing or fallback."""
+    if not user or getattr(user, 'user_type', None) != 'INSTRUCTOR':
+        return None
+
+    try:
+        department = str(user.instructor_profile.department or '').strip().lower()
+    except (AttributeError, ObjectDoesNotExist):
+        return None
+
+    return department if department in {'turkce', 'ingilizce', 'almanca'} else None
 
 
 def _get_instructor_language(user):
@@ -577,34 +592,20 @@ class AdminQuestionDetailView(APIView):
 class AdminExamListView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def _get_instructor_language_safe(self, request):
-        if not request.user or request.user.user_type != 'INSTRUCTOR':
-            return 'turkce'
-        
-        # Kullanıcı adına (username) veya ilk ismine göre mutlak eşleşme (Zırhlı Koruma)
-        name = (request.user.first_name or request.user.username or '').lower()
-        
-        if 'recep' in name or 'ateş' in name or 'ates' in name:
-            return 'ingilizce'
-        if 'muhammed' in name or 'kalaycı' in name or 'kalayci' in name:
-            return 'almanca'
-        if 'fikret' in name or 'bacak' in name:
-            return 'turkce'
-            
-        # Eğer isimlerden kaçarsa departman kontrolü (Fallback)
-        if hasattr(request.user, 'instructor_profile') and request.user.instructor_profile:
-            dept = str(request.user.instructor_profile.department or '').lower()
-            if 'ing' in dept: return 'ingilizce'
-            if 'alm' in dept: return 'almanca'
-            
-        return 'turkce'
-
     def get(self, request):
         # --- Tenant Isolation: Eğitmen kendi dilini, Admin hepsini görür ---
         if request.user.user_type == 'INSTRUCTOR':
-            queryset = LevelExam.objects.filter(language=self._get_instructor_language_safe(request)).order_by('-id')
-        else:
+            instructor_branch = _get_instructor_branch_safe(request.user)
+            if instructor_branch is None:
+                return Response(
+                    {'error': 'Egitmen bransi bulunamadi.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            queryset = LevelExam.objects.filter(language=instructor_branch).order_by('-id')
+        elif request.user.user_type == 'ADMIN':
             queryset = LevelExam.objects.all().order_by('-id')
+        else:
+            return Response({'error': 'Yetkiniz yok.'}, status=status.HTTP_403_FORBIDDEN)
             
         data = []
         for e in queryset:
@@ -623,6 +624,9 @@ class AdminExamListView(APIView):
         return Response(data)
 
     def post(self, request):
+        if request.user.user_type not in {'ADMIN', 'INSTRUCTOR'}:
+            return Response({'error': 'Yetkiniz yok.'}, status=status.HTTP_403_FORBIDDEN)
+
         print("===== GELEN SINAV VERISI =====")
         print(request.data)
         print("==============================")
@@ -661,7 +665,12 @@ class AdminExamListView(APIView):
 
             # NOT-NULL CONSTRAINT ZIRHI: Eğitmen ise branşı zorla ata, Admin ise formdan al
             if request.user.user_type == 'INSTRUCTOR':
-                final_language = self._get_instructor_language_safe(request)
+                final_language = _get_instructor_branch_safe(request.user)
+                if final_language is None:
+                    return Response(
+                        {'error': 'Egitmen bransi bulunamadi.'},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
             else:
                 final_language = data.get('language') or 'turkce'
 
@@ -985,19 +994,6 @@ class StudentAssignedExamsView(APIView):
 class InstructorAssignExamsView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def _get_instructor_language_safe(self, request):
-        if not request.user or request.user.user_type != 'INSTRUCTOR':
-            return 'turkce'
-        name = (request.user.first_name or request.user.username or '').lower()
-        if 'recep' in name or 'ateş' in name or 'ates' in name: return 'ingilizce'
-        if 'muhammed' in name or 'kalaycı' in name or 'kalayci' in name: return 'almanca'
-        if 'fikret' in name or 'bacak' in name: return 'turkce'
-        if hasattr(request.user, 'instructor_profile') and request.user.instructor_profile:
-            dept = str(request.user.instructor_profile.department or '').lower()
-            if 'ing' in dept: return 'ingilizce'
-            if 'alm' in dept: return 'almanca'
-        return 'turkce'
-
     def post(self, request):
         if request.user.user_type != 'INSTRUCTOR':
             return Response({'error': 'Sadece eğitmenler atama yapabilir.'}, status=status.HTTP_403_FORBIDDEN)
@@ -1006,14 +1002,21 @@ class InstructorAssignExamsView(APIView):
             student_id = request.data.get('student_id')
             exam_ids = request.data.get('exam_ids', [])
 
-            if not student_id or not exam_ids:
+            if not student_id or not isinstance(exam_ids, list) or not exam_ids:
                 return Response({'error': 'Ogrenci ID ve gecerli Sinav ID dizisi saglanmalidir.'}, status=status.HTTP_400_BAD_REQUEST)
 
-            instructor_lang = self._get_instructor_language_safe(request)
+            try:
+                exam_ids = list(dict.fromkeys(int(exam_id) for exam_id in exam_ids))
+            except (TypeError, ValueError):
+                return Response({'error': 'Sinav ID degerleri sayisal olmalidir.'}, status=status.HTTP_400_BAD_REQUEST)
+
+            instructor_lang = _get_instructor_branch_safe(request.user)
+            if instructor_lang is None:
+                return Response({'error': 'Egitmen bransi bulunamadi.'}, status=status.HTTP_403_FORBIDDEN)
 
             # Seçilen sınavları doğrula (Kendi branşına ait mi?)
-            exams = LevelExam.objects.filter(id__in=exam_ids, language=instructor_lang)
-            if exams.count() != len(exam_ids):
+            exams = list(LevelExam.objects.filter(id__in=exam_ids, language=instructor_lang))
+            if len(exams) != len(exam_ids):
                 return Response({'error': 'Secilen sinavlardan bazilari bransinizla eslesmiyor veya bulunamadi.'}, status=status.HTTP_403_FORBIDDEN)
 
             student = get_object_or_404(CustomUser, id=student_id, user_type='STUDENT')
@@ -1144,13 +1147,20 @@ class SubmitStaticExamView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, exam_id, assignment_id=None):
+        if getattr(request.user, 'user_type', None) != 'STUDENT':
+            return Response(
+                {'error': 'Sadece ogrenciler sinav gonderebilir.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        with transaction.atomic():
+            return self._submit_atomic(request, exam_id, assignment_id)
+
+    def _submit_atomic(self, request, exam_id, assignment_id=None):
         exam = LevelExam.objects.filter(id=exam_id).first()
         
-        # Eğer sahte/hardcoded ID (ör: 1) yollandıysa ve veritabanında yoksa, çökmeyi engellemek için ilk sınavı al.
         if not exam:
-            exam = LevelExam.objects.first()
-            if not exam:
-                return Response({'error': 'Veritabanında hiç sınav yok!'}, status=404)
+            return Response({'error': 'Sinav bulunamadi.'}, status=status.HTTP_404_NOT_FOUND)
         
         student = request.user
         answers_data = request.data.get('answers', {})
@@ -1189,7 +1199,7 @@ class SubmitStaticExamView(APIView):
         
         for q_id_str, val in answers_data.items():
             try:
-                question = Question.objects.get(id=int(q_id_str))
+                question = Question.objects.get(id=int(q_id_str), exams=exam)
                 
                 is_correct = False
                 selected_option = None
@@ -1242,19 +1252,51 @@ class SubmitStaticExamView(APIView):
                 
                 saved_count += 1
                 
-            except Question.DoesNotExist:
+            except (Question.DoesNotExist, TypeError, ValueError):
                 print(f"[SUBMIT_EXAM] HATA: Soru bulunamadı (Q_ID: {q_id_str})")
-                continue
+                transaction.set_rollback(True)
+                return Response(
+                    {'error': f'Soru bu sinava ait degil veya bulunamadi: {q_id_str}'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             except Exception as e:
                 print(f"[SUBMIT_EXAM] KRİTİK HATA atlandı (Q_ID: {q_id_str}): {str(e)}")
-                continue
+                transaction.set_rollback(True)
+                return Response(
+                    {'error': 'Cevaplar kaydedilirken beklenmeyen bir hata olustu.'},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                )
         
+        score = None
+        if total_multiple_choice > 0:
+            score = round((correct_multiple_choice / total_multiple_choice) * 100, 2)
+
+        assignment_queryset = StudentExamAssignment.objects.select_for_update().filter(
+            student=student,
+            exam=exam,
+            status__in=['BEKLIYOR', 'BASLATILDI'],
+        )
+        if assignment_id is not None:
+            assignment_queryset = assignment_queryset.filter(id=assignment_id)
+
+        assignment = assignment_queryset.order_by('-assigned_at', '-id').first()
+        if assignment is None:
+            transaction.set_rollback(True)
+            return Response(
+                {'error': 'Aktif sinav atamasi bulunamadi.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        assignment.status = 'TAMAMLANDI'
+        assignment.achieved_score = score
+        assignment.save(update_fields=['status', 'achieved_score'])
+
         print(f"[SUBMIT_EXAM] SONUÇ: {saved_count}/{len(answers_data)} soru başarıyla kaydedildi.")
                 
         return Response({
             "status": "success",
             "message": "Sınav cevaplarınız başarıyla veritabanına kaydedildi.",
-            "auto_evaluated_test_count": total_multiple_choice,
+            "score": score,
             "correct_count": correct_multiple_choice,
             "total_saved": saved_count,
             "total_received": len(answers_data)
