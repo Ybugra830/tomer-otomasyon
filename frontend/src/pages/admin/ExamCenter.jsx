@@ -1,10 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useSelector } from 'react-redux';
 import InstructorSidebar from '../instructor/InstructorSidebar';
 import {
-  ClipboardList, Database, PlusCircle, Search, Edit2, Trash2,
+  ClipboardList, Database, PlusCircle, Search,
   CheckCircle, Clock, X, AlertCircle, Eye, Zap, Upload, Music,
-  FileText, Mic, Pencil, Check
+  FileText, Pencil, Check
 } from 'lucide-react';
 import {
   getAdminExams, createAdminExam, getAdminQuestions,
@@ -26,32 +26,44 @@ const QUESTION_TYPE_OPTIONS = [
   { value: 'WRITING', label: 'Yazma', icon: Pencil, color: 'rose' },
 ];
 
+const LANGUAGE_LABELS = {
+  turkce: 'Türkçe',
+  ingilizce: 'İngilizce',
+  almanca: 'Almanca',
+};
+
+const normalizeLanguage = (value) => {
+  const normalized = String(value || '').trim().toLocaleLowerCase('tr-TR');
+  if (normalized.includes('ingilizce') || normalized.includes('english')) return 'ingilizce';
+  if (normalized.includes('almanca') || normalized.includes('german') || normalized.includes('deutsch')) return 'almanca';
+  if (normalized.includes('türkçe') || normalized.includes('turkce') || normalized.includes('tömer') || normalized.includes('tomer')) return 'turkce';
+  return '';
+};
+
+const normalizeQuestionType = (value) => {
+  const normalized = String(value || '').trim().toLocaleLowerCase('tr-TR');
+  if (normalized.includes('placement') || normalized.includes('seviye tespit')) return '';
+  if (normalized.includes('grammar') || normalized.includes('gramer')) return 'GRAMMAR';
+  if (normalized.includes('reading') || normalized.includes('okuma')) return 'READING';
+  if (normalized.includes('listening') || normalized.includes('dinleme')) return 'LISTENING';
+  if (normalized.includes('writing') || normalized.includes('yazma')) return 'WRITING';
+  return '';
+};
+
 const ExamCenter = () => {
-  const authUser = useSelector((state) => state.auth?.user?.user);
-  const name = (authUser?.first_name || authUser?.username || '').toLowerCase();
+  const authPayload = useSelector((state) => state.auth?.user);
+  const authUser = authPayload?.user || authPayload;
   const isInstructor = authUser?.user_type === 'INSTRUCTOR';
-  let forcedLang = 'Türkçe';
-  let dbLangValue = 'turkce';
+  const instructorDepartment =
+    authPayload?.user?.department ||
+    authPayload?.user?.instructor_profile?.department ||
+    authUser?.instructor_profile?.department ||
+    authUser?.department ||
+    '';
+  const dbLangValue = normalizeLanguage(instructorDepartment);
+  const instructorLanguageLabel = LANGUAGE_LABELS[dbLangValue] || 'Branş yükleniyor...';
 
-  if (isInstructor) {
-    if (name.includes('recep') || name.includes('ateş') || name.includes('ates')) {
-      forcedLang = 'İngilizce';
-      dbLangValue = 'ingilizce';
-    } else if (name.includes('muhammed') || name.includes('kalaycı') || name.includes('kalayci')) {
-      forcedLang = 'Almanca';
-      dbLangValue = 'almanca';
-    } else if (name.includes('fikret') || name.includes('bacak')) {
-      forcedLang = 'Türkçe';
-      dbLangValue = 'turkce';
-    }
-  }
-
-  const mapLang = (l) => {
-    if (l === 'İngilizce' || l === 'ingilizce') return 'ingilizce';
-    if (l === 'Türkçe' || l === 'turkce') return 'turkce';
-    if (l === 'Almanca' || l === 'almanca') return 'almanca';
-    return l;
-  };
+  const mapLang = (value) => normalizeLanguage(value) || value;
 
   const [activeTab, setActiveTab] = useState('exams');
 
@@ -108,10 +120,19 @@ const ExamCenter = () => {
     finally { setIsLoadingExams(false); }
   };
 
+  const cleanLevel = (lvl) => {
+    if (!lvl) return '';
+    return String(lvl).toLowerCase().replace('seviyesi', '').trim();
+  };
+
+  const cleanType = (type) => {
+    return normalizeQuestionType(type);
+  };
+
   const fetchQuestions = async () => {
     setIsLoadingQuestions(true);
     try {
-      const data = await getAdminQuestions(filterLevel, '', filterType);
+      const data = await getAdminQuestions(cleanLevel(filterLevel), '', cleanType(filterType));
       setQuestions(data);
     } catch (e) { console.error("Sorular hata:", e); }
     finally { setIsLoadingQuestions(false); }
@@ -212,17 +233,17 @@ const ExamCenter = () => {
   const openQuestionSelector = async () => {
     const selectedLanguage = newExam.language || (isInstructor ? dbLangValue : '');
     if (!selectedLanguage) {
-      alert("Lütfen havuzdan soru seçmeden önce Sınav Dilini belirleyiniz.");
+      alert(isInstructor
+        ? "Eğitmen branşı henüz yüklenmedi. Lütfen oturumu yenileyip tekrar deneyiniz."
+        : "Lütfen havuzdan soru seçmeden önce Sınav Dilini belirleyiniz.");
       return;
     }
     setIsSelectQuestionsModalOpen(true);
     setIsLoadingPool(true);
     try {
-      // Sınav türüne göre question_type eşleştirmesi
-      const typeMap = { 'GRAMMAR': 'GRAMMAR', 'LISTENING': 'LISTENING', 'READING': 'READING', 'WRITING': 'WRITING' };
-      const qType = typeMap[newExam.exam_type] || '';
-      const data = await getAdminQuestions('', '', qType);
-      setPoolQuestions(data.filter(q => q.language === mapLang(selectedLanguage)));
+      const questionType = cleanType(newExam.exam_type);
+      const data = await getAdminQuestions(cleanLevel(newExam.level), '', questionType);
+      setPoolQuestions(data);
     } catch (e) { console.error("Havuz çekme hata:", e); }
     finally { setIsLoadingPool(false); }
   };
@@ -489,13 +510,13 @@ const ExamCenter = () => {
                           Soru Dili {isInstructor && <span className="text-gray-400 text-xs">(Branşınız Sebebiyle Sabitlendi)</span>}
                         </label>
                         <select
-                          value={isInstructor ? forcedLang : newQuestion.language}
+                          value={newQuestion.language}
                           disabled={isInstructor}
                           onChange={(e) => setNewQuestion({ ...newQuestion, language: e.target.value })}
                           className={`w-full p-2 border rounded-lg ${isInstructor ? 'bg-gray-100 cursor-not-allowed text-gray-700 font-medium' : 'focus:ring-2 focus:ring-indigo-500'}`}
                         >
                           {isInstructor ? (
-                            <option value={forcedLang}>{forcedLang} (Branşınız Sebebiyle Sabitlendi)</option>
+                            <option value={dbLangValue}>{instructorLanguageLabel} (Branşınız Sebebiyle Sabitlendi)</option>
                           ) : (
                             <>
                               <option value="">Dil Seçiniz</option>
@@ -628,13 +649,13 @@ const ExamCenter = () => {
                     Sınav Dili {isInstructor && <span className="text-gray-400 text-xs">(Branşınız Sebebiyle Sabitlendi)</span>}
                   </label>
                   <select
-                    value={isInstructor ? forcedLang : newExam.language}
+                    value={newExam.language}
                     disabled={isInstructor}
                     onChange={(e) => setNewExam({ ...newExam, language: e.target.value })}
                     className={`w-full p-2 border rounded-lg ${isInstructor ? 'bg-gray-100 cursor-not-allowed text-gray-700 font-medium' : 'focus:ring-2 focus:ring-indigo-500'}`}
                   >
                     {isInstructor ? (
-                      <option value={forcedLang}>{forcedLang} (Branşınız Sebebiyle Sabitlendi)</option>
+                      <option value={dbLangValue}>{instructorLanguageLabel} (Branşınız Sebebiyle Sabitlendi)</option>
                     ) : (
                       <>
                         <option value="">Sınav Dilini Seçiniz</option>
@@ -680,7 +701,7 @@ const ExamCenter = () => {
                     {newExam.exam_type !== 'PLACEMENT' && <><br />Sadece <strong>{EXAM_TYPE_OPTIONS.find(o => o.value === newExam.exam_type)?.label}</strong> türündeki sorular listelenecektir.</>}
                   </p>
                   <div className="mt-6">
-                    <button type="button" onClick={openQuestionSelector} className="px-6 py-3 bg-indigo-600 text-white font-bold rounded-lg hover:bg-indigo-700 transition-colors shadow-md flex items-center gap-2">
+                    <button type="button" onClick={openQuestionSelector} disabled={isInstructor && !dbLangValue} className="px-6 py-3 bg-indigo-600 text-white font-bold rounded-lg hover:bg-indigo-700 disabled:bg-slate-300 disabled:cursor-not-allowed transition-colors shadow-md flex items-center gap-2">
                       <Search className="w-4 h-4" /> Havuzdan Soru Seç
                     </button>
                   </div>

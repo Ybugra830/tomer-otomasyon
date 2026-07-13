@@ -22,6 +22,7 @@ from .models import (
 )
 from api.models import Seviye
 from accounts.models import StudentProfile, CustomUser
+from education.views import LANGUAGE_ALIASES
 
 
 logger = logging.getLogger(__name__)
@@ -125,52 +126,42 @@ def _resolve_level(level_input):
 
 
 def _get_instructor_branch_safe(user):
-    """Return the instructor's canonical branch without guessing or fallback."""
+    """Eğitmenin branşını yalnızca profil departmanından güvenli biçimde çöz."""
     if not user or getattr(user, 'user_type', None) != 'INSTRUCTOR':
         return None
 
     try:
-        department = str(user.instructor_profile.department or '').strip().lower()
+        department = user.instructor_profile.department
     except (AttributeError, ObjectDoesNotExist):
         return None
 
-    return department if department in {'turkce', 'ingilizce', 'almanca'} else None
+    normalized_department = _normalize_language(department)
+    return normalized_department if normalized_department in LANGUAGE_ALIASES else None
 
 
 def _normalize_language(value):
-    normalized = unicodedata.normalize('NFKD', str(value or '').strip().lower())
-    normalized = ''.join(char for char in normalized if not unicodedata.combining(char))
-    if 'ing' in normalized or 'english' in normalized:
-        return 'ingilizce'
-    if 'alm' in normalized or 'german' in normalized:
-        return 'almanca'
-    if 'turk' in normalized or 'tomer' in normalized:
-        return 'turkce'
+    def normalize_text(raw_value):
+        normalized = unicodedata.normalize('NFKD', str(raw_value or '').strip().casefold())
+        return ''.join(char for char in normalized if not unicodedata.combining(char))
+
+    normalized_value = normalize_text(value)
+    if not normalized_value:
+        return None
+
+    for canonical_language, aliases in LANGUAGE_ALIASES.items():
+        candidates = (canonical_language, *aliases)
+        if any(
+            normalize_text(alias) in normalized_value
+            or normalized_value in normalize_text(alias)
+            for alias in candidates
+        ):
+            return canonical_language
     return None
 
 
 def _get_instructor_language(user):
-    """Object-level permission için kullanılan yardımcı. ASLA None dönmez."""
-    if not hasattr(user, 'user_type') or user.user_type != 'INSTRUCTOR':
-        return 'turkce'
-    
-    # Kullanıcı adına (username) veya ilk ismine göre mutlak eşleşme (Zırhlı Koruma)
-    name = (user.first_name or user.username or '').lower()
-    
-    if 'recep' in name or 'ateş' in name or 'ates' in name:
-        return 'ingilizce'
-    if 'muhammed' in name or 'kalaycı' in name or 'kalayci' in name:
-        return 'almanca'
-    if 'fikret' in name or 'bacak' in name:
-        return 'turkce'
-        
-    # Eğer isimlerden kaçarsa departman kontrolü (Fallback)
-    if hasattr(user, 'instructor_profile') and user.instructor_profile:
-        dept = str(user.instructor_profile.department or '').lower()
-        if 'ing' in dept: return 'ingilizce'
-        if 'alm' in dept: return 'almanca'
-        
-    return 'turkce'
+    """Object-level izin kontrolleri için güvenli eğitmen branşı."""
+    return _get_instructor_branch_safe(user)
 
 def _check_instructor_permission(obj, user):
     """
@@ -426,31 +417,19 @@ class AdminQuestionPoolView(APIView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def _get_instructor_language_safe(self, request):
-        if not request.user or request.user.user_type != 'INSTRUCTOR':
-            return 'turkce'
-        
-        # Kullanıcı adına (username) veya ilk ismine göre mutlak eşleşme (Zırhlı Koruma)
-        name = (request.user.first_name or request.user.username or '').lower()
-        
-        if 'recep' in name or 'ateş' in name or 'ates' in name:
-            return 'ingilizce'
-        if 'muhammed' in name or 'kalaycı' in name or 'kalayci' in name:
-            return 'almanca'
-        if 'fikret' in name or 'bacak' in name:
-            return 'turkce'
-            
-        # Eğer isimlerden kaçarsa departman kontrolü (Fallback)
-        if hasattr(request.user, 'instructor_profile') and request.user.instructor_profile:
-            dept = str(request.user.instructor_profile.department or '').lower()
-            if 'ing' in dept: return 'ingilizce'
-            if 'alm' in dept: return 'almanca'
-            
-        return 'turkce'
+        return _get_instructor_branch_safe(request.user)
 
     def get(self, request):
         # --- Tenant Isolation: Eğitmen kendi dilini, Admin hepsini görür ---
         if request.user.user_type == 'INSTRUCTOR':
-            queryset = Question.objects.filter(language=self._get_instructor_language_safe(request))
+            instructor_branch = _get_instructor_branch_safe(request.user)
+            if instructor_branch is None:
+                return Response(
+                    {'error': 'Eğitmen branşı bulunamadı.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            # İstemciden dil parametresi gelse bile eğitmen yalnızca kendi branşını görebilir.
+            queryset = Question.objects.filter(language=instructor_branch)
         else:
             queryset = Question.objects.all()
 
@@ -459,11 +438,25 @@ class AdminQuestionPoolView(APIView):
         question_type = request.query_params.get('question_type')
             
         if level:
-            queryset = queryset.filter(level__ad__iexact=level)
+            level_clean = str(level).lower().replace("seviyesi", "").strip()
+            queryset = queryset.filter(level__ad__icontains=level_clean)
         if is_reading is not None and is_reading != '':
             queryset = queryset.filter(is_reading=(str(is_reading).lower() == 'true'))
         if question_type:
-            queryset = queryset.filter(question_type__iexact=question_type)
+            qt_clean = str(question_type).lower().replace("sınavı", "").replace("sinavi", "").strip()
+            type_aliases = (
+                (('grammar', 'gramer'), 'GRAMMAR'),
+                (('reading', 'okuma'), 'READING'),
+                (('listening', 'dinleme'), 'LISTENING'),
+                (('writing', 'yazma'), 'WRITING'),
+            )
+            mapped_type = next(
+                (code for aliases, code in type_aliases if any(alias in qt_clean for alias in aliases)),
+                qt_clean,
+            )
+            # Placement tüm soru türlerini kapsar; modelde PLACEMENT soru türü bulunmaz.
+            if not any(alias in qt_clean for alias in ('placement', 'seviye tespit')):
+                queryset = queryset.filter(question_type__icontains=mapped_type)
 
         data = []
         for q in queryset.select_related('level').order_by('-id'):
@@ -541,6 +534,11 @@ class AdminQuestionPoolView(APIView):
             # NOT-NULL CONSTRAINT ZIRHI: Eğitmen ise branşı zorla ata, Admin ise formdan al
             if request.user.user_type == 'INSTRUCTOR':
                 final_language = self._get_instructor_language_safe(request)
+                if final_language is None:
+                    return Response(
+                        {'error': 'Eğitmen branşı bulunamadı.'},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
             else:
                 final_language = data.get('language') or 'turkce'
 
@@ -620,20 +618,21 @@ class AdminExamListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        # --- Tenant Isolation: Eğitmen kendi dilini, Admin hepsini görür ---
-        if request.user.user_type == 'INSTRUCTOR':
+        user_type = getattr(request.user, 'user_type', None)
+
+        if user_type == 'INSTRUCTOR':
             instructor_branch = _get_instructor_branch_safe(request.user)
             if instructor_branch is None:
                 return Response(
-                    {'error': 'Egitmen bransi bulunamadi.'},
+                    {'error': 'Eğitmen branşı bulunamadı.'},
                     status=status.HTTP_403_FORBIDDEN,
                 )
             queryset = LevelExam.objects.filter(language=instructor_branch).order_by('-id')
-        elif request.user.user_type == 'ADMIN':
+        elif user_type == 'ADMIN':
             queryset = LevelExam.objects.all().order_by('-id')
         else:
             return Response({'error': 'Yetkiniz yok.'}, status=status.HTTP_403_FORBIDDEN)
-            
+
         data = []
         for e in queryset:
             data.append({
@@ -651,7 +650,8 @@ class AdminExamListView(APIView):
         return Response(data)
 
     def post(self, request):
-        if request.user.user_type not in {'ADMIN', 'INSTRUCTOR'}:
+        user_type = getattr(request.user, 'user_type', None)
+        if user_type not in {'ADMIN', 'INSTRUCTOR'}:
             return Response({'error': 'Yetkiniz yok.'}, status=status.HTTP_403_FORBIDDEN)
 
         print("===== GELEN SINAV VERISI =====")
@@ -659,71 +659,69 @@ class AdminExamListView(APIView):
         print("==============================")
 
         try:
-            data = request.data
-            level_input = data.get('level')
-            exam_type = data.get('exam_type', 'PLACEMENT')
-            
+            with transaction.atomic():
+                data = request.data
+                level_input = data.get('level')
+                exam_type = data.get('exam_type', 'PLACEMENT')
 
-            if False:
-                pass
-            
-            
+                level_obj = None
+                if level_input and level_input != 'ALL':
+                    level_obj = _resolve_level(level_input)
 
-            level_obj = None
-            if level_input and level_input != 'ALL':
-                level_obj = _resolve_level(level_input)
+                # Manuel seçilen soru ID listesi
+                questions_data = data.get('question_ids', data.get('questions', []))
+                if isinstance(questions_data, str):
+                    import json
+                    try:
+                        questions_data = json.loads(questions_data)
+                    except (json.JSONDecodeError, ValueError):
+                        questions_data = []
 
-            # Manuel secilen soru ID listesi
-            questions_data = request.data.get('question_ids', request.data.get('questions', []))
-            if isinstance(questions_data, str):
-                import json
-                try:
-                    questions_data = json.loads(questions_data)
-                except (json.JSONDecodeError, ValueError):
-                    questions_data = []
+                total_q = len(questions_data) if questions_data else data.get('random_question_count', 20)
 
-            total_q = len(questions_data) if questions_data else data.get('random_question_count', 20)
+                duration_val = data.get('duration')
+                duration = int(duration_val) if duration_val else 60
 
-            duration_val = data.get('duration')
-            duration = int(duration_val) if duration_val else 60
-            
-            passing_score_val = data.get('passing_score')
-            passing_score = int(passing_score_val) if passing_score_val else 60
+                passing_score_val = data.get('passing_score')
+                passing_score = int(passing_score_val) if passing_score_val else 60
 
-            # NOT-NULL CONSTRAINT ZIRHI: Eğitmen ise branşı zorla ata, Admin ise formdan al
-            if request.user.user_type == 'INSTRUCTOR':
-                final_language = _get_instructor_branch_safe(request.user)
-                if final_language is None:
-                    return Response(
-                        {'error': 'Egitmen bransi bulunamadi.'},
-                        status=status.HTTP_403_FORBIDDEN,
-                    )
-            else:
-                final_language = data.get('language') or 'turkce'
+                # Eğitmen için istemciden gelen dil hiçbir zaman güvenilir kabul edilmez.
+                if user_type == 'INSTRUCTOR':
+                    final_language = _get_instructor_branch_safe(request.user)
+                    if final_language is None:
+                        return Response(
+                            {'error': 'Eğitmen branşı bulunamadı.'},
+                            status=status.HTTP_403_FORBIDDEN,
+                        )
+                else:
+                    final_language = data.get('language') or 'turkce'
 
-            exam = LevelExam.objects.create(
-                title=data.get('title', 'Isimsiz Sinav'),
-                exam_type=exam_type,
-                language=final_language,
-                level=level_obj,
-                passing_score=passing_score,
-                duration=duration,
-                total_questions=total_q,
-                
-            )
+                exam = LevelExam.objects.create(
+                    title=data.get('title', 'Isimsiz Sinav'),
+                    exam_type=exam_type,
+                    language=final_language,
+                    level=level_obj,
+                    passing_score=passing_score,
+                    duration=duration,
+                    total_questions=total_q,
+                )
 
-            # M2M soru atamasi (sadece adaptif degilse ve soru ID'leri varsa)
-            if questions_data:
-                existing_questions = Question.objects.filter(id__in=questions_data)
-                if request.user.user_type == 'INSTRUCTOR':
-                    existing_questions = existing_questions.filter(language=final_language)
-                exam.questions.set(existing_questions)
+                if questions_data:
+                    existing_questions = Question.objects.filter(id__in=questions_data)
+                    if user_type == 'INSTRUCTOR':
+                        existing_questions = existing_questions.filter(language=final_language)
+                    exam.questions.set(existing_questions)
 
-            print("SINAV BASARIYLA OLUSTURULDU - ID:", exam.id, "Soru sayisi:", exam.questions.count())
-            return Response(
-                {'status': 'success', 'exam_id': exam.id},
-                status=status.HTTP_201_CREATED,
-            )
+                print(
+                    "SINAV BASARIYLA OLUSTURULDU - ID:",
+                    exam.id,
+                    "Soru sayisi:",
+                    exam.questions.count(),
+                )
+                return Response(
+                    {'status': 'success', 'exam_id': exam.id},
+                    status=status.HTTP_201_CREATED,
+                )
 
         except Exception as e:
             print("===== SINAV OLUSTURMA HATASI =====")
@@ -1201,11 +1199,14 @@ class SubmitStaticExamView(APIView):
                         status=status.HTTP_400_BAD_REQUEST,
                     )
 
-                value = ''
-                for key in ('selected_option', 'text_answer', 'answer', 'value'):
-                    if key in answer:
-                        value = answer[key]
-                        break
+                if answer.get('text_answer') not in (None, ''):
+                    value = answer['text_answer']
+                else:
+                    value = ''
+                    for key in ('selected_option', 'answer', 'value'):
+                        if key in answer:
+                            value = answer[key]
+                            break
                 normalized_answers[answer['question_id']] = value
         elif isinstance(raw_answers, dict):
             normalized_answers = dict(raw_answers)
@@ -1443,13 +1444,14 @@ class InstructorStudentEvaluationDetailView(APIView):
             return error_response
 
         current_level = str(profile.level or '').strip().upper()
+        instructor_branch = _get_instructor_branch_safe(request.user)
         scores = {field: None for field in self.score_fields}
         sources = {}
 
         completed_assignments = StudentExamAssignment.objects.filter(
             student=student,
             status='TAMAMLANDI',
-            exam__level__ad__iexact=current_level,
+            exam__language__iexact=instructor_branch,
         ).select_related('exam', 'exam__level')
 
         for module, score_field in self.module_field_map.items():
@@ -1584,20 +1586,33 @@ class InstructorPendingSubmissionsView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        from .models import StudentAnswer
-        
-        # KURŞUN GEÇİRMEZ FİLTRE:
-        # text_answer alanı doluysa (None değil VE boş string değil) ve
-        # henüz not verilmemişse (score null), bu bir okunması gereken kompozisyondur.
-        # question_type ve dil filtreleri KALDIRILDI — text_answer doluysa bu bir yazma cevabıdır.
+        if getattr(request.user, 'user_type', None) != 'INSTRUCTOR':
+            return Response(
+                {'error': 'Bu işlem yalnızca eğitmenler tarafından yapılabilir.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        instructor_branch = _get_instructor_branch_safe(request.user)
+        if instructor_branch is None:
+            return Response(
+                {'error': 'Eğitmen branşı bulunamadı.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         pending_answers = StudentAnswer.objects.filter(
             score__isnull=True,
             text_answer__isnull=False,
+            exam__language__iexact=instructor_branch,
         ).exclude(
             text_answer=''
-        ).select_related('student', 'exam', 'question')
-        
-        print(f"[INSTRUCTOR_PENDING] Toplam bekleyen yazma cevabı: {pending_answers.count()}")
+        ).select_related('student', 'exam', 'question').order_by('submitted_at', 'id')
+
+        logger.info(
+            '[INSTRUCTOR_PENDING] instructor=%s branch=%s count=%s',
+            request.user.username,
+            instructor_branch,
+            pending_answers.count(),
+        )
         
         data = []
         for ans in pending_answers:
