@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import {
     login as loginAction,
@@ -20,22 +20,27 @@ export const AuthProvider = ({ children }) => {
     const dispatch = useDispatch();
     const { user, isAuthenticated, isInitializing } = useSelector((state) => state.auth);
     const bootstrapStarted = useRef(false);
-    const [bootstrapError, setBootstrapError] = useState('');
 
     const login = useCallback((userData) => {
-        setBootstrapError('');
         dispatch(loginAction(userData));
     }, [dispatch]);
 
     const logout = useCallback(() => {
         clearAuthTokens();
-        setBootstrapError('');
         dispatch(logoutAction());
     }, [dispatch]);
 
+    const redirectToLogin = useCallback(() => {
+        const currentPath = window.location.pathname;
+        const publicPaths = new Set(['/', '/login', '/admin-login']);
+        if (publicPaths.has(currentPath)) return;
+
+        const loginPath = currentPath.startsWith('/admin') ? '/admin-login' : '/login';
+        window.location.replace(loginPath);
+    }, []);
+
     const restoreSession = useCallback(async () => {
         const accessToken = migrateLegacyAuthTokens();
-        setBootstrapError('');
 
         if (!accessToken) {
             dispatch(restoreSessionFinished());
@@ -50,20 +55,14 @@ export const AuthProvider = ({ children }) => {
                 user: response.data.user,
                 profile: response.data,
             }));
-        } catch (error) {
-            // Interceptor yalnızca doğrulanmış token-expired yanıtında tokenları siler.
-            // Ağ/veritabanı hatasında mevcut oturumu korur ve kullanıcıya tekrar denetir.
-            if (!localStorage.getItem('access_token')) {
-                dispatch(logoutAction());
-            } else {
-                dispatch(restoreSessionFinished());
-                setBootstrapError(
-                    error.response?.data?.detail ||
-                    'Oturum bilgileri yenilenemedi. Bağlantınızı kontrol edip tekrar deneyin.'
-                );
-            }
+        } catch {
+            // Profil doğrulanamıyorsa uygulama route ağacını hata ekranında kilitleme.
+            // Bozuk/eski oturumu güvenli biçimde temizleyip login akışına dön.
+            clearAuthTokens();
+            dispatch(logoutAction());
+            redirectToLogin();
         }
-    }, [dispatch]);
+    }, [dispatch, redirectToLogin]);
 
     useEffect(() => {
         if (!bootstrapStarted.current) {
@@ -72,7 +71,6 @@ export const AuthProvider = ({ children }) => {
         }
 
         const handleExpiredSession = () => {
-            setBootstrapError('');
             dispatch(logoutAction());
         };
 
@@ -86,7 +84,6 @@ export const AuthProvider = ({ children }) => {
             isAuthenticated,
             isInitializing,
             isLoading: isInitializing,
-            bootstrapError,
             retrySession: restoreSession,
             login,
             logout,

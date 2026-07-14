@@ -25,11 +25,8 @@ export const getAdminQuestions = async (level = '', isReading = '', questionType
 };
 
 export const createAdminQuestion = async (formData) => {
-  // formData can be FormData (multipart) or plain object
-  const isFormData = formData instanceof FormData;
-  const response = await api.post('exams/admin/questions/', formData, {
-    headers: isFormData ? { 'Content-Type': 'multipart/form-data' } : {},
-  });
+  // FormData boundary'sini merkezi api interceptor'ı Axios'a bırakır.
+  const response = await api.post('exams/admin/questions/', formData);
   return response.data;
 };
 

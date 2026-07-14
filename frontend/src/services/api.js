@@ -100,13 +100,30 @@ const getRequestBearerToken = (config) => {
   return match?.[1]?.trim() || '';
 };
 
-const api = axios.create({ baseURL: API_BASE_URL });
+const api = axios.create({
+  baseURL: API_BASE_URL,
+  headers: {
+    Accept: 'application/json',
+  },
+});
 
 api.interceptors.request.use(
   (config) => {
     const accessToken = localStorage.getItem('access_token');
     if (accessToken) {
       config.headers.Authorization = `Bearer ${accessToken}`;
+    }
+
+    const isFormDataRequest =
+      typeof FormData !== 'undefined' && config.data instanceof FormData;
+
+    if (isFormDataRequest) {
+      // Boundary bilgisini tarayıcı/Axios üretmelidir. Varsayılan veya daha önce
+      // eklenmiş bir JSON/multipart başlığı dosya gövdesini bozmasın.
+      config.headers.delete?.('Content-Type');
+      delete config.headers['Content-Type'];
+    } else if (config.data !== undefined && !config.headers.get?.('Content-Type')) {
+      config.headers.set?.('Content-Type', 'application/json');
     }
     return config;
   },

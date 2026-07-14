@@ -24,6 +24,7 @@ from .models import (
 from api.models import Seviye
 from accounts.models import StudentProfile, CustomUser
 from accounts.language_utils import canonicalize_language
+from .level_rules import get_student_level_status, normalize_student_level
 
 
 logger = logging.getLogger(__name__)
@@ -1025,6 +1026,84 @@ class StudentAssignedExamsView(APIView):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
+
+class StudentOwnEvaluationListView(APIView):
+    """Öğrencinin karne ve puanlanmış sınav geçmişini tek listede döndürür."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if getattr(request.user, 'user_type', None) != 'STUDENT':
+            return Response(
+                {'error': 'Bu sonuçları yalnızca öğrenciler görüntüleyebilir.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        results = []
+
+        evaluations = StudentLevelEvaluation.objects.filter(
+            student=request.user,
+        ).only(
+            'id',
+            'evaluated_level',
+            'average_score',
+            'is_passed',
+            'created_at',
+        )
+        for evaluation in evaluations:
+            results.append({
+                'id': f'evaluation-{evaluation.id}',
+                'source': 'evaluation',
+                'exam_name': f'{evaluation.evaluated_level} Kur Değerlendirmesi',
+                'date': evaluation.created_at.isoformat(),
+                'score': round(float(evaluation.average_score), 2),
+                'status': 'SUCCESS' if evaluation.is_passed else 'RETRY_REQUIRED',
+                '_sort_date': evaluation.created_at,
+            })
+
+        assignments = (
+            StudentExamAssignment.objects
+            .filter(
+                student=request.user,
+                status__in=('TAMAMLANDI', 'BASARISIZ'),
+                achieved_score__isnull=False,
+            )
+            .select_related('exam')
+            .only(
+                'id',
+                'status',
+                'achieved_score',
+                'assigned_at',
+                'exam_id',
+                'exam__title',
+                'exam__passing_score',
+            )
+        )
+        for assignment in assignments:
+            score = round(float(assignment.achieved_score), 2)
+            is_successful = (
+                assignment.status == 'TAMAMLANDI'
+                and score >= assignment.exam.passing_score
+            )
+            results.append({
+                'id': f'assignment-{assignment.id}',
+                'source': 'assignment',
+                'exam_name': assignment.exam.title,
+                'date': assignment.assigned_at.isoformat(),
+                'score': score,
+                'status': 'SUCCESS' if is_successful else 'RETRY_REQUIRED',
+                '_sort_date': assignment.assigned_at,
+            })
+
+        results.sort(key=lambda item: item['_sort_date'], reverse=True)
+        for item in results:
+            item.pop('_sort_date', None)
+
+        response = Response(results, status=status.HTTP_200_OK)
+        response['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+        response['Pragma'] = 'no-cache'
+        return response
+
 # ==============================================================
 #  9.1) InstructorAssignExamsView -- Eğitmenin Öğrenciye Toplu Sınav Ataması
 # ==============================================================
@@ -1040,72 +1119,146 @@ class InstructorAssignExamsView(APIView):
             exam_ids = request.data.get('exam_ids', [])
 
             if not student_id or not isinstance(exam_ids, list) or not exam_ids:
-                return Response({'error': 'Ogrenci ID ve gecerli Sinav ID dizisi saglanmalidir.'}, status=status.HTTP_400_BAD_REQUEST)
+                return Response(
+                    {'error': 'Öğrenci ID ve geçerli sınav ID dizisi sağlanmalıdır.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
             try:
                 exam_ids = list(dict.fromkeys(int(exam_id) for exam_id in exam_ids))
             except (TypeError, ValueError):
-                return Response({'error': 'Sinav ID degerleri sayisal olmalidir.'}, status=status.HTTP_400_BAD_REQUEST)
+                return Response(
+                    {'error': 'Sınav ID değerleri sayısal olmalıdır.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
             instructor_lang = _get_instructor_branch_safe(request.user)
             if instructor_lang is None:
-                return Response({'error': 'Egitmen bransi bulunamadi.'}, status=status.HTTP_403_FORBIDDEN)
+                return Response(
+                    {'error': 'Eğitmen branşı bulunamadı.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
 
-            # Seçilen sınavları doğrula (Kendi branşına ait mi?)
-            exams = list(LevelExam.objects.filter(id__in=exam_ids, language=instructor_lang))
-            if len(exams) != len(exam_ids):
-                return Response({'error': 'Secilen sinavlardan bazilari bransinizla eslesmiyor veya bulunamadi.'}, status=status.HTTP_403_FORBIDDEN)
+            with transaction.atomic():
+                student = CustomUser.objects.filter(
+                    id=student_id,
+                    user_type='STUDENT',
+                ).first()
+                if student is None:
+                    return Response(
+                        {'error': 'Öğrenci bulunamadı.'},
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
 
-            student = get_object_or_404(CustomUser, id=student_id, user_type='STUDENT')
-            assigned_count = 0
+                profile = StudentProfile.objects.select_for_update().filter(
+                    user=student,
+                ).first()
+                if profile is None:
+                    return Response(
+                        {'error': 'Öğrenci profili bulunamadı.'},
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
 
-            for exam in exams:
-                # ─── AŞAMA 5.1: Seviye Tespit Sınavı Otomatik Soru Bağlama ───
-                if exam.exam_type == 'PLACEMENT' and exam.questions.count() == 0:
-                    pool = Question.objects.filter(language=exam.language).order_by('?')[:exam.total_questions]
-                    if pool.exists():
-                        exam.questions.add(*pool)
+                if _normalize_language(profile.language) != instructor_lang:
+                    return Response(
+                        {'error': 'Öğrenci dili eğitmen branşıyla eşleşmiyor.'},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
 
-                # ─── AŞAMA 5.2: Safe Override (MultipleObjectsReturned Koruması) ───
-                existing = StudentExamAssignment.objects.filter(
-                    student=student,
-                    exam=exam
-                ).order_by('-assigned_at').first()
+                exams = list(
+                    LevelExam.objects
+                    .filter(id__in=exam_ids, language=instructor_lang)
+                    .select_related('level')
+                )
+                if len(exams) != len(exam_ids):
+                    return Response(
+                        {'error': 'Seçilen sınavlardan bazıları branşınızla eşleşmiyor veya bulunamadı.'},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
 
-                if existing:
-                    # Eğer daha önce atanmış ve başarısız/tamamlanmışsa → telafi olarak sıfırla
-                    if existing.status in ('BASARISIZ', 'TAMAMLANDI'):
-                        existing.status = 'BEKLIYOR'
-                        existing.achieved_score = None
-                        existing.assigned_by = request.user
-                        existing.assigned_at = timezone.now()
-                        existing.save(update_fields=[
-                            'status',
-                            'achieved_score',
-                            'assigned_by',
-                            'assigned_at',
-                        ])
-                        assigned_count += 1
-                    # Zaten BEKLIYOR/BASLATILDI ise dokunma (tekrar atama gereksiz)
+                level_status = get_student_level_status(profile)
+                estimated_level = level_status['estimated_level']
+                confirmed_level = level_status['confirmed_level']
+
+                if confirmed_level:
+                    if any(exam.exam_type == 'PLACEMENT' for exam in exams):
+                        return Response(
+                            {'error': 'Kesin seviyesi bulunan öğrenciye seviye tespit sınavı atanamaz.'},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+
+                    invalid_modules = [
+                        exam for exam in exams
+                        if exam.exam_type not in MODULE_ORDER
+                        or normalize_student_level(getattr(exam.level, 'ad', None)) != confirmed_level
+                    ]
+                    if invalid_modules:
+                        return Response(
+                            {'error': f'Yalnızca öğrencinin kesin {confirmed_level} seviyesindeki modül sınavları atanabilir.'},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
                 else:
-                    StudentExamAssignment.objects.create(
+                    if any(exam.exam_type != 'PLACEMENT' for exam in exams):
+                        return Response(
+                            {'error': 'Seviyesi kesinleşmemiş öğrenciye yalnızca seviye tespit sınavı atanabilir.'},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+
+                    if estimated_level and any(
+                        normalize_student_level(getattr(exam.level, 'ad', None)) != estimated_level
+                        for exam in exams
+                    ):
+                        return Response(
+                            {'error': f'Yalnızca öğrencinin tahmini {estimated_level} seviyesindeki seviye tespit sınavı atanabilir.'},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+
+                assigned_count = 0
+                for exam in exams:
+                    if exam.exam_type == 'PLACEMENT' and exam.questions.count() == 0:
+                        pool = Question.objects.filter(language=exam.language)
+                        if exam.level_id:
+                            pool = pool.filter(level_id=exam.level_id)
+                        questions = list(pool.order_by('?')[:exam.total_questions])
+                        if questions:
+                            exam.questions.add(*questions)
+
+                    existing = StudentExamAssignment.objects.filter(
                         student=student,
                         exam=exam,
-                        assigned_by=request.user,
-                        status='BEKLIYOR'
-                    )
-                    assigned_count += 1
+                    ).order_by('-assigned_at').first()
+
+                    if existing:
+                        if existing.status in ('BASARISIZ', 'TAMAMLANDI'):
+                            existing.status = 'BEKLIYOR'
+                            existing.achieved_score = None
+                            existing.assigned_by = request.user
+                            existing.assigned_at = timezone.now()
+                            existing.save(update_fields=[
+                                'status',
+                                'achieved_score',
+                                'assigned_by',
+                                'assigned_at',
+                            ])
+                            assigned_count += 1
+                    else:
+                        StudentExamAssignment.objects.create(
+                            student=student,
+                            exam=exam,
+                            assigned_by=request.user,
+                            status='BEKLIYOR',
+                        )
+                        assigned_count += 1
 
             return Response({
                 'status': 'success',
-                'message': f'{assigned_count} sinav basariyla atandi.'
+                'message': f'{assigned_count} sınav başarıyla atandı.',
             }, status=status.HTTP_201_CREATED)
 
-        except Exception as e:
-            # ─── AŞAMA 5.3: Try-Except Zırhı ───
-            traceback.print_exc()
+        except Exception:
+            logger.exception('Eğitmen sınav ataması sırasında beklenmeyen hata oluştu.')
             return Response({
-                'error': f'Atama sirasinda beklenmeyen bir hata olustu: {str(e)}'
+                'error': 'Atama sırasında beklenmeyen bir hata oluştu.'
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 # ==============================================================

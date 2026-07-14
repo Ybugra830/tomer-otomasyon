@@ -31,7 +31,7 @@ import ExamPlayer from './pages/student/ExamPlayer';
 
 // eslint-disable-next-line react/prop-types
 const SessionBootstrapGate = ({ children }) => {
-  const { isInitializing, bootstrapError, retrySession } = useAuth();
+  const { isInitializing } = useAuth();
 
   if (isInitializing) {
     return (
@@ -39,21 +39,6 @@ const SessionBootstrapGate = ({ children }) => {
         <div className="text-slate-600 font-semibold animate-pulse">
           Oturum ve profil bilgileri yükleniyor...
         </div>
-      </div>
-    );
-  }
-
-  if (bootstrapError) {
-    return (
-      <div className="min-h-screen flex flex-col items-center justify-center gap-4 bg-slate-50 p-6 text-center">
-        <p className="text-rose-700 font-semibold">{bootstrapError}</p>
-        <button
-          type="button"
-          onClick={retrySession}
-          className="px-5 py-2.5 rounded-lg bg-slate-900 text-white font-semibold"
-        >
-          Tekrar Dene
-        </button>
       </div>
     );
   }

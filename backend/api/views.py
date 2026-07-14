@@ -12,6 +12,7 @@ from accounts.language_utils import (
     get_instructor_language,
     get_language_display,
 )
+from exams.level_rules import annotate_level_confirmation, get_student_level_status
 
 # 1. REFERANS VERİLERİ (SADECE OKUMA - GET)
 
@@ -468,14 +469,17 @@ class InstructorDashboardSummaryView(APIView):
         }
 
         student_list = []
-        for st_profile in my_students_qs.select_related('user'):
+        confirmed_students_qs = annotate_level_confirmation(my_students_qs)
+        for st_profile in confirmed_students_qs.select_related('user'):
             u = st_profile.user
+            level_status = get_student_level_status(st_profile)
             student_list.append({
                 'id': u.id,
                 'ad': u.first_name,
                 'soyad': u.last_name,
                 'language': st_profile.language,
                 'level': st_profile.level,
+                'kesinlesmis_seviye': level_status['confirmed_level'],
                 'is_active': u.is_active,
                 'durum': 'Aktif' if u.is_active else 'Beklemede'
             })

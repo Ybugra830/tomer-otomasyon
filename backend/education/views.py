@@ -3,6 +3,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.parsers import JSONParser, MultiPartParser, FormParser
+from pathlib import Path
 from .models import CourseMaterial, StudentNote, MaterialCategory, InstructorTask, LiveClass
 from accounts.models import StudentProfile, CustomUser
 from accounts.language_utils import (
@@ -23,6 +24,24 @@ from accounts.language_utils import (
 # ==============================================================================
 
 LANGUAGE_ALIASES = get_language_aliases()
+
+MAX_TASK_FILE_SIZE = 50 * 1024 * 1024
+TASK_FILE_KINDS = {
+    '.pdf': 'pdf',
+    '.mp3': 'audio',
+    '.wav': 'audio',
+    '.ogg': 'audio',
+    '.m4a': 'audio',
+    '.mp4': 'video',
+    '.webm': 'video',
+    '.doc': 'document',
+    '.docx': 'document',
+    '.jpg': 'image',
+    '.jpeg': 'image',
+    '.png': 'image',
+    '.gif': 'image',
+    '.webp': 'image',
+}
 
 
 def _normalize_language(raw_value):
@@ -46,6 +65,23 @@ def _filter_students_by_language(instructor_canonical_lang):
         StudentProfile.objects.select_related('user'),
         instructor_canonical_lang,
     )
+
+
+def _get_task_file_kind(file_name):
+    return TASK_FILE_KINDS.get(Path(file_name or '').suffix.lower())
+
+
+def _validate_task_file(uploaded_file):
+    if not uploaded_file:
+        return 'Görev dosyası zorunludur.'
+    if uploaded_file.size > MAX_TASK_FILE_SIZE:
+        return 'Dosya boyutu en fazla 50 MB olabilir.'
+    if not _get_task_file_kind(uploaded_file.name):
+        return (
+            'Desteklenmeyen dosya türü. PDF, ses, video, Word belgesi '
+            'veya görsel yükleyebilirsiniz.'
+        )
+    return None
 
 
 # ==============================================================================
@@ -175,7 +211,12 @@ class InstructorMaterialUploadView(APIView):
             title = request.data.get('title')
             # Frontend'den gelen farklı key isimlerini tolere et
             target = request.data.get('target') or request.data.get('targetType') or ''
-            material_type_name = request.data.get('type') or request.data.get('materialType') or 'Genel'
+            material_type_name = (
+                request.data.get('type')
+                or request.data.get('materialType')
+                or request.data.get('task_type')
+                or 'Genel'
+            )
             file = request.FILES.get('file')
 
             if not file or not title:
@@ -221,20 +262,34 @@ class InstructorMaterialUploadView(APIView):
                 if not student_id:
                     return Response({'error': 'Lütfen bir öğrenci seçin!'}, status=400)
 
+                file_error = _validate_task_file(file)
+                if file_error:
+                    return Response({'error': file_error}, status=status.HTTP_400_BAD_REQUEST)
+
                 try:
-                    student = CustomUser.objects.get(id=student_id)
+                    student = CustomUser.objects.get(id=student_id, user_type__iexact='STUDENT')
                 except CustomUser.DoesNotExist:
                     return Response({'error': 'Seçilen öğrenci bulunamadı!'}, status=404)
+
+                student_lang = _get_student_language(student)
+                if not instructor_lang or not student_lang or instructor_lang != student_lang:
+                    return Response(
+                        {'error': 'Yalnızca kendi branşınızdaki öğrencilere görev atayabilirsiniz.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
 
                 task = InstructorTask.objects.create(
                     instructor=user,
                     student=student,
                     title=title,
                     task_type=material_type_name,
-                    message=title,
+                    message=request.data.get('message', ''),
                     file=file
                 )
-                return Response({'message': f'Görev {student.first_name} adlı öğrenciye atandı!'}, status=200)
+                return Response({
+                    'id': task.id,
+                    'message': f'Görev {student.first_name} adlı öğrenciye atandı!',
+                }, status=status.HTTP_201_CREATED)
 
             else:
                 return Response({'error': f'Geçersiz hedef türü: {target}'}, status=400)
@@ -344,9 +399,9 @@ class InstructorStudentListView(APIView):
 # 6) ÖĞRENCİ EĞİTMEN GÖREVLERİ (GET / PATCH)
 # Tam URL: /api/education/student/tasks/
 # ==============================================================================
-class StudentInstructorTaskView(APIView):
+class StudentMyTasksView(APIView):
     """
-    GET  → Öğrenciye atanmış tüm InstructorTask'ları listeler.
+    GET  → Öğrenciye atanmış tamamlanmamış InstructorTask'ları listeler.
     PATCH → Öğrenci kendi görevinin is_completed durumunu değiştirir.
     """
     permission_classes = [IsAuthenticated]
@@ -357,7 +412,8 @@ class StudentInstructorTaskView(APIView):
             return Response({'error': 'Yetkiniz yok.'}, status=status.HTTP_403_FORBIDDEN)
 
         tasks = InstructorTask.objects.filter(
-            student=user
+            student=user,
+            is_completed=False,
         ).select_related('instructor').order_by('-created_at')
 
         data = []
@@ -382,6 +438,7 @@ class StudentInstructorTaskView(APIView):
 
             # Görev tipi normalize
             task_type_raw = (task.task_type or 'pdf').strip().lower()
+            file_name = Path(task.file.name).name if task.file else None
 
             data.append({
                 'id': task.id,
@@ -391,6 +448,8 @@ class StudentInstructorTaskView(APIView):
                 'task_type': task_type_raw,
                 'message': task.message or '',
                 'file_url': request.build_absolute_uri(task.file.url) if task.file else None,
+                'file_name': file_name,
+                'file_kind': _get_task_file_kind(file_name),
                 'is_completed': task.is_completed,
                 'created_at': task.created_at.strftime("%d %B %Y"),
             })

@@ -1,230 +1,157 @@
-import React, { useState, useEffect } from 'react';
-import { Target, FileText, Headphones, Video, PlayCircle, Download, CheckSquare, Square, Loader2 } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import {
+    AlertCircle, CheckSquare, Download, FileText, Headphones, Loader2,
+    PlayCircle, RefreshCw, Target, Video,
+} from 'lucide-react';
 import StudentSidebar from '../components/StudentSidebar';
-import axios from 'axios';
+import { api } from '../services/api';
+
+const getTheme = (task) => {
+    const type = `${task.file_kind || ''} ${task.task_type || ''}`.toLowerCase();
+
+    if (type.includes('audio') || type.includes('ses') || type.includes('dinleme')) {
+        return {
+            icon: <Headphones className="h-5 w-5 text-purple-600" />,
+            actionIcon: <PlayCircle className="h-4 w-4" />,
+            actionText: 'Ses Dosyasını Dinle',
+            card: 'border-purple-200 bg-purple-50',
+            badge: 'bg-purple-100 text-purple-700',
+            button: 'bg-purple-600 hover:bg-purple-700',
+        };
+    }
+    if (type.includes('video')) {
+        return {
+            icon: <Video className="h-5 w-5 text-blue-600" />,
+            actionIcon: <PlayCircle className="h-4 w-4" />,
+            actionText: 'Videoyu İzle',
+            card: 'border-blue-200 bg-blue-50',
+            badge: 'bg-blue-100 text-blue-700',
+            button: 'bg-blue-600 hover:bg-blue-700',
+        };
+    }
+    return {
+        icon: <FileText className="h-5 w-5 text-amber-600" />,
+        actionIcon: <Download className="h-4 w-4" />,
+        actionText: task.file_kind === 'pdf' || task.file_kind === 'image' ? 'Dosyayı Görüntüle' : 'Dosyayı İndir',
+        card: 'border-amber-200 bg-amber-50',
+        badge: 'bg-amber-100 text-amber-700',
+        button: 'bg-amber-600 hover:bg-amber-700',
+    };
+};
 
 const InstructorTasks = () => {
     const [tasks, setTasks] = useState([]);
     const [isLoading, setIsLoading] = useState(true);
+    const [error, setError] = useState('');
+    const [updatingTaskId, setUpdatingTaskId] = useState(null);
 
-    const getAuthHeader = () => ({
-        Authorization: `Bearer ${localStorage.getItem('access_token')}`
-    });
-
-    // ─── Görevleri API'den çek ───
-    useEffect(() => {
-        const fetchTasks = async () => {
-            setIsLoading(true);
-            try {
-                const res = await axios.get('http://127.0.0.1:8000/api/education/student/tasks/', {
-                    headers: getAuthHeader()
-                });
-                setTasks(res.data);
-            } catch (err) {
-                console.error('Görevler çekilemedi:', err);
-            } finally {
-                setIsLoading(false);
+    const fetchTasks = useCallback(async (signal) => {
+        setIsLoading(true);
+        setError('');
+        try {
+            const response = await api.get('education/student/tasks/', { signal });
+            setTasks(Array.isArray(response.data) ? response.data : []);
+        } catch (requestError) {
+            if (requestError.code !== 'ERR_CANCELED') {
+                setError(requestError.response?.data?.error || 'Görevler yüklenemedi. Lütfen tekrar deneyin.');
             }
-        };
-        fetchTasks();
+        } finally {
+            if (!signal?.aborted) setIsLoading(false);
+        }
     }, []);
 
-    // ─── Tamamla / Geri Al toggle ───
-    const toggleTaskCompletion = async (taskId, currentStatus) => {
-        const newStatus = !currentStatus;
+    useEffect(() => {
+        const controller = new AbortController();
+        fetchTasks(controller.signal);
+        return () => controller.abort();
+    }, [fetchTasks]);
 
-        // Optimistic UI: anında güncelle
-        setTasks(prev =>
-            prev.map(t => (t.id === taskId ? { ...t, is_completed: newStatus } : t))
-        );
-
+    const completeTask = async (taskId) => {
+        const previousTasks = tasks;
+        setTasks((current) => current.filter((task) => task.id !== taskId));
+        setUpdatingTaskId(taskId);
+        setError('');
         try {
-            await axios.patch(
-                'http://127.0.0.1:8000/api/education/student/tasks/',
-                { task_id: taskId, is_completed: newStatus },
-                { headers: getAuthHeader() }
-            );
-        } catch (err) {
-            console.error('Durum güncellenemedi:', err);
-            // Hata olursa eski duruma dön
-            setTasks(prev =>
-                prev.map(t => (t.id === taskId ? { ...t, is_completed: currentStatus } : t))
-            );
+            await api.patch('education/student/tasks/', {
+                task_id: taskId,
+                is_completed: true,
+            });
+        } catch (requestError) {
+            setTasks(previousTasks);
+            setError(requestError.response?.data?.error || 'Görev tamamlanamadı. Lütfen tekrar deneyin.');
+        } finally {
+            setUpdatingTaskId(null);
         }
     };
 
-    // ─── Görev tipine göre tema ───
-    const getTheme = (taskType) => {
-        const t = (taskType || '').toLowerCase();
-
-        if (t.includes('audio') || t.includes('mp3') || t.includes('ses') || t.includes('dinleme')) {
-            return {
-                icon: <Headphones className="w-5 h-5 text-purple-600" />,
-                actionIcon: <PlayCircle className="w-4 h-4" />,
-                actionText: 'Ses Dosyasını Dinle',
-                cardBg: 'bg-purple-50 border-purple-200',
-                badgeBg: 'bg-purple-100 text-purple-700',
-                btnBg: 'bg-purple-600 hover:bg-purple-700',
-            };
-        }
-
-        if (t.includes('video') || t.includes('mp4') || t.includes('izle')) {
-            return {
-                icon: <Video className="w-5 h-5 text-blue-600" />,
-                actionIcon: <PlayCircle className="w-4 h-4" />,
-                actionText: 'Videoyu İzle',
-                cardBg: 'bg-blue-50 border-blue-200',
-                badgeBg: 'bg-blue-100 text-blue-700',
-                btnBg: 'bg-blue-600 hover:bg-blue-700',
-            };
-        }
-
-        // PDF / Doküman (varsayılan)
-        return {
-            icon: <FileText className="w-5 h-5 text-amber-600" />,
-            actionIcon: <Download className="w-4 h-4" />,
-            actionText: 'Dokümanı İndir',
-            cardBg: 'bg-amber-50 border-amber-200',
-            badgeBg: 'bg-amber-100 text-amber-700',
-            btnBg: 'bg-amber-600 hover:bg-amber-700',
-        };
-    };
-
-    // ═══════════════════════════════════════════
-    // RENDER
-    // ═══════════════════════════════════════════
     return (
-        <div className="w-full min-h-[85vh] flex flex-col md:flex-row rounded-2xl overflow-hidden shadow-2xl border border-slate-200">
-
+        <div className="flex min-h-[85vh] w-full flex-col overflow-hidden rounded-2xl border border-slate-200 shadow-2xl md:flex-row">
             <StudentSidebar />
-
-            <main className="flex-grow bg-slate-50 p-6 md:p-10 overflow-auto relative">
-                <div className="max-w-4xl mx-auto">
-
-                    {/* Başlık */}
+            <main className="relative flex-grow overflow-auto bg-slate-50 p-6 md:p-10">
+                <div className="mx-auto max-w-4xl">
                     <div className="mb-8 flex items-center gap-4">
-                        <div className="bg-indigo-100 p-3 rounded-2xl">
-                            <Target className="w-8 h-8 text-indigo-700" />
-                        </div>
+                        <div className="rounded-2xl bg-indigo-100 p-3"><Target className="h-8 w-8 text-indigo-700" /></div>
                         <div>
-                            <h1 className="text-3xl font-bold text-slate-800">
-                                Eğitmen Görevleri <span className="text-indigo-600 font-medium">(Bana Özel)</span>
-                            </h1>
-                            <p className="text-slate-500 mt-1">
-                                Hocalarınız tarafından eksiklerinizi gidermeniz için size özel atanan materyaller.
-                            </p>
+                            <h1 className="text-3xl font-bold text-slate-800">Eğitmen Görevleri <span className="font-medium text-indigo-600">(Bana Özel)</span></h1>
+                            <p className="mt-1 text-slate-500">Eğitmenleriniz tarafından size özel atanan çalışma ve materyaller.</p>
                         </div>
                     </div>
 
-                    {/* İçerik */}
-                    {isLoading ? (
-                        <div className="flex flex-col items-center justify-center py-20 text-indigo-500">
-                            <Loader2 className="w-10 h-10 animate-spin mb-4" />
-                            <p className="font-semibold">Görevler yükleniyor...</p>
+                    {error && (
+                        <div className="mb-5 flex items-center justify-between gap-4 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-rose-700">
+                            <div className="flex items-center gap-2 text-sm font-bold"><AlertCircle className="h-5 w-5" />{error}</div>
+                            <button type="button" onClick={() => fetchTasks()} className="flex shrink-0 items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-sm font-bold text-white">
+                                <RefreshCw className="h-4 w-4" /> Tekrar Dene
+                            </button>
                         </div>
+                    )}
+
+                    {isLoading ? (
+                        <div className="flex flex-col items-center justify-center py-20 text-indigo-500"><Loader2 className="mb-4 h-10 w-10 animate-spin" /><p className="font-semibold">Görevler yükleniyor...</p></div>
                     ) : tasks.length === 0 ? (
-                        <div className="text-center py-16 bg-white rounded-2xl border border-slate-100 shadow-sm flex flex-col items-center">
-                            <div className="w-20 h-20 bg-slate-50 rounded-full flex items-center justify-center mb-4 border border-slate-100">
-                                <Target className="w-10 h-10 text-slate-300" />
-                            </div>
-                            <h3 className="text-xl font-bold text-slate-700 mb-2">Harikasınız! 🎉</h3>
-                            <p className="text-slate-500">Size atanmış yeni bir eğitmen görevi bulunmuyor.</p>
+                        <div className="flex flex-col items-center rounded-2xl border border-slate-100 bg-white py-16 text-center shadow-sm">
+                            <div className="mb-4 flex h-20 w-20 items-center justify-center rounded-full border border-slate-100 bg-slate-50"><Target className="h-10 w-10 text-slate-300" /></div>
+                            <h3 className="mb-2 text-xl font-bold text-slate-700">Aktif göreviniz bulunmuyor</h3>
+                            <p className="text-slate-500">Yeni bir görev atandığında burada görüntülenecek.</p>
                         </div>
                     ) : (
                         <div className="space-y-5">
                             {tasks.map((task) => {
-                                const theme = getTheme(task.task_type);
-                                const done = task.is_completed;
-
+                                const theme = getTheme(task);
                                 return (
-                                    <div
-                                        key={task.id}
-                                        className={`relative flex flex-col md:flex-row items-start md:items-center justify-between p-6 rounded-2xl border transition-all duration-300 ${done
-                                            ? 'bg-slate-50 border-slate-200 opacity-80'
-                                            : `${theme.cardBg} shadow-sm hover:shadow-md`
-                                            }`}
-                                    >
-                                        {/* Sol: Bilgiler */}
-                                        <div className="flex items-start gap-4 mb-4 md:mb-0 w-full md:w-2/3">
-                                            <div className={`mt-1 p-2.5 rounded-xl border shadow-sm shrink-0 ${done ? 'bg-slate-100 border-slate-200' : 'bg-white border-slate-100'}`}>
-                                                {done ? <Target className="w-5 h-5 text-slate-400" /> : theme.icon}
-                                            </div>
+                                    <article key={task.id} className={`relative flex flex-col items-start justify-between rounded-2xl border p-6 shadow-sm transition hover:shadow-md md:flex-row md:items-center ${theme.card}`}>
+                                        <div className="mb-4 flex w-full items-start gap-4 md:mb-0 md:w-2/3">
+                                            <div className="mt-1 shrink-0 rounded-xl border border-slate-100 bg-white p-2.5 shadow-sm">{theme.icon}</div>
                                             <div>
-                                                <div className="flex items-center gap-2 mb-1 flex-wrap">
-                                                    <span className={`text-sm font-bold ${done ? 'text-slate-500' : 'text-slate-800'}`}>
-                                                        {task.instructor_name}
-                                                    </span>
-                                                    {task.instructor_email && (
-                                                        <span className="text-[11px] font-medium text-slate-500 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md select-all cursor-text" title="Kopyalamak için tıklayın">
-                                                            {task.instructor_email}
-                                                        </span>
-                                                    )}
-                                                    <span className={`text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-md tracking-wide ${done ? 'bg-slate-100 text-slate-500' : theme.badgeBg}`}>
-                                                        {task.task_type}
-                                                    </span>
+                                                <div className="mb-1 flex flex-wrap items-center gap-2">
+                                                    <span className="text-sm font-bold text-slate-800">{task.instructor_name}</span>
+                                                    <span className={`rounded-md px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide ${theme.badge}`}>{task.task_type}</span>
                                                 </div>
-                                                <h4 className={`text-base font-bold mb-1 ${done ? 'text-slate-500 line-through' : 'text-slate-800'}`}>
-                                                    {task.title}
-                                                </h4>
-                                                {task.message && (
-                                                    <p className={`text-sm mb-3 ${done ? 'text-slate-400' : 'text-slate-600 font-medium leading-relaxed'}`}>
-                                                        "{task.message}"
-                                                    </p>
-                                                )}
-                                                <div className="text-xs font-bold text-slate-400">
-                                                    Atanma Tarihi: <span className="font-semibold">{task.created_at}</span>
-                                                </div>
+                                                <h2 className="mb-1 text-base font-bold text-slate-800">{task.title}</h2>
+                                                {task.message && <p className="mb-3 text-sm font-medium leading-relaxed text-slate-600">{task.message}</p>}
+                                                <p className="text-xs font-bold text-slate-400">Atanma Tarihi: <span className="font-semibold">{task.created_at}</span></p>
                                             </div>
                                         </div>
 
-                                        {/* Sağ: Butonlar */}
-                                        <div className="flex flex-col sm:flex-row items-center gap-3 w-full md:w-auto shrink-0 md:pl-6 md:border-l border-slate-100">
-                                            {/* Dosya Butonu */}
+                                        <div className="flex w-full shrink-0 flex-col items-stretch gap-3 border-slate-100 md:w-auto md:border-l md:pl-6">
                                             {task.file_url ? (
-                                                <a
-                                                    href={task.file_url}
-                                                    target="_blank"
-                                                    rel="noopener noreferrer"
-                                                    className={`w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl font-bold text-sm transition-all shadow-sm ${done
-                                                        ? 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
-                                                        : `${theme.btnBg} text-white hover:shadow-md`
-                                                        }`}
-                                                >
-                                                    {theme.actionIcon}
-                                                    {theme.actionText}
-                                                </a>
-                                            ) : (
-                                                <span className="text-sm text-slate-400 italic font-medium px-3">Dosya yok</span>
-                                            )}
-
-                                            {/* Tamamla Butonu */}
-                                            <button
-                                                onClick={() => toggleTaskCompletion(task.id, task.is_completed)}
-                                                className={`w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-bold transition-all duration-300 ${done
-                                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                                                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                                                    }`}
-                                            >
-                                                {done
-                                                    ? <CheckSquare className="w-5 h-5 text-emerald-600" />
-                                                    : <Square className="w-5 h-5 text-slate-400" />
-                                                }
-                                                {done ? 'Tamamlandı' : 'Tamamla'}
+                                                <>
+                                                    {task.file_kind === 'audio' && <audio controls preload="none" className="h-10 w-full max-w-64" src={task.file_url}>Tarayıcınız ses oynatmayı desteklemiyor.</audio>}
+                                                    <a href={task.file_url} target="_blank" rel="noopener noreferrer" download={task.file_name || undefined} className={`flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold text-white shadow-sm transition ${theme.button}`}>
+                                                        {theme.actionIcon}{theme.actionText}
+                                                    </a>
+                                                </>
+                                            ) : <span className="px-3 text-sm font-medium italic text-slate-400">Dosya yok</span>}
+                                            <button type="button" onClick={() => completeTask(task.id)} disabled={updatingTaskId === task.id} className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-60">
+                                                {updatingTaskId === task.id ? <Loader2 className="h-5 w-5 animate-spin" /> : <CheckSquare className="h-5 w-5 text-emerald-600" />} Tamamla
                                             </button>
                                         </div>
-
-                                        {/* YENİ Badge */}
-                                        {!done && (
-                                            <div className="absolute -top-2 -right-2 bg-rose-500 text-white text-[10px] font-black px-2.5 py-1 rounded-full shadow-sm animate-pulse">
-                                                YENİ
-                                            </div>
-                                        )}
-                                    </div>
+                                        <span className="absolute -right-2 -top-2 rounded-full bg-rose-500 px-2.5 py-1 text-[10px] font-black text-white shadow-sm">YENİ</span>
+                                    </article>
                                 );
                             })}
                         </div>
                     )}
-
                 </div>
             </main>
         </div>

@@ -1,4 +1,4 @@
-import { useCallback, useState, useEffect } from 'react';
+import { useCallback, useMemo, useState, useEffect } from 'react';
 import InstructorSidebar from './InstructorSidebar';
 import EvaluationModal from './EvaluationModal';
 import { api } from '../../services/AdminExamApi';
@@ -6,6 +6,20 @@ import {
   Users, BarChart2, Paperclip, X, CheckCircle, UploadCloud, CheckSquare,
   AlertCircle, Award, Loader2
 } from 'lucide-react';
+
+const MODULE_EXAM_TYPES = new Set(['GRAMMAR', 'READING', 'LISTENING', 'WRITING']);
+const VALID_LEVELS = new Set(['A1', 'A2', 'B1', 'B2', 'C1', 'C2']);
+const EMPTY_TASK_FORM = {
+  title: '',
+  taskType: 'dinleme',
+  message: '',
+  file: null,
+};
+
+const normalizeLevel = (value) => {
+  const normalized = String(value || '').trim().toUpperCase();
+  return VALID_LEVELS.has(normalized) ? normalized : '';
+};
 
 // eslint-disable-next-line react/prop-types
 const ProgressBar = ({ label, value }) => {
@@ -50,6 +64,9 @@ const InstructorStudents = () => {
   const [evaluationError, setEvaluationError] = useState('');
   const [isEvaluationModalOpen, setIsEvaluationModalOpen] = useState(false);
   const [toast, setToast] = useState({ message: '', type: 'success' });
+  const [taskForm, setTaskForm] = useState(EMPTY_TASK_FORM);
+  const [taskSubmitting, setTaskSubmitting] = useState(false);
+  const [taskError, setTaskError] = useState('');
 
   const fetchStudents = useCallback(async () => {
     try {
@@ -110,10 +127,54 @@ const InstructorStudents = () => {
     );
   };
 
-  const handleAssignTask = (e) => {
-    e.preventDefault();
-    alert("Görev öğrencinin paneline başarıyla iletildi");
+  const openTaskModal = (student) => {
+    setTaskForm(EMPTY_TASK_FORM);
+    setTaskError('');
+    setSelectedStudentForTask(student);
+  };
+
+  const closeTaskModal = () => {
+    if (taskSubmitting) return;
     setSelectedStudentForTask(null);
+    setTaskForm(EMPTY_TASK_FORM);
+    setTaskError('');
+  };
+
+  const handleTaskFieldChange = (event) => {
+    const { name, value, files } = event.target;
+    setTaskForm((current) => ({
+      ...current,
+      [name]: files ? files[0] || null : value,
+    }));
+  };
+
+  const handleAssignTask = async (e) => {
+    e.preventDefault();
+    if (!taskForm.file || !selectedStudentForTask) {
+      setTaskError('Lütfen görev için bir dosya seçin.');
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append('title', taskForm.title.trim());
+    formData.append('target', 'individual');
+    formData.append('student_id', selectedStudentForTask.id);
+    formData.append('materialType', taskForm.taskType);
+    formData.append('message', taskForm.message.trim());
+    formData.append('file', taskForm.file);
+
+    setTaskSubmitting(true);
+    setTaskError('');
+    try {
+      const response = await api.post('education/instructor/upload/', formData);
+      showToast(response.data?.message || 'Görev öğrencinin paneline başarıyla iletildi.');
+      setSelectedStudentForTask(null);
+      setTaskForm(EMPTY_TASK_FORM);
+    } catch (error) {
+      setTaskError(error.response?.data?.error || 'Görev gönderilemedi. Lütfen tekrar deneyin.');
+    } finally {
+      setTaskSubmitting(false);
+    }
   };
 
   const handleAssignExamsSubmit = async (e) => {
@@ -140,6 +201,38 @@ const InstructorStudents = () => {
     ? ['grammar_score', 'reading_score', 'listening_score', 'writing_score']
       .every((field) => evaluationData.scores?.[field] !== null && evaluationData.scores?.[field] !== undefined)
     : false;
+
+  const estimatedAssignmentLevel = normalizeLevel(selectedStudentForExamAssign?.level);
+  const confirmedAssignmentLevel = normalizeLevel(
+    selectedStudentForExamAssign?.kesinlesmis_seviye
+  );
+  const hasConfirmedAssignmentLevel = Boolean(confirmedAssignmentLevel);
+
+  const eligibleExams = useMemo(() => {
+    if (!selectedStudentForExamAssign) return [];
+
+    return availableExams.filter((exam) => {
+      const examLevel = normalizeLevel(exam.level);
+      const isPlacement = exam.exam_type === 'PLACEMENT';
+
+      if (hasConfirmedAssignmentLevel) {
+        return (
+          !isPlacement &&
+          MODULE_EXAM_TYPES.has(exam.exam_type) &&
+          examLevel === confirmedAssignmentLevel
+        );
+      }
+
+      if (!isPlacement) return false;
+      return !estimatedAssignmentLevel || examLevel === estimatedAssignmentLevel;
+    });
+  }, [
+    availableExams,
+    confirmedAssignmentLevel,
+    estimatedAssignmentLevel,
+    hasConfirmedAssignmentLevel,
+    selectedStudentForExamAssign,
+  ]);
 
   return (
     <div className="flex min-h-[85vh] bg-slate-50 w-full relative z-10">
@@ -177,9 +270,14 @@ const InstructorStudents = () => {
                       </div>
                       <div>
                         <h3 className="text-lg font-bold text-slate-800">{student.ad} {student.soyad}</h3>
-                        <span className="px-2.5 py-1 bg-slate-100 text-slate-600 rounded-md text-xs font-bold mt-1 inline-block">
-                          Seviye: {student.level || 'Belirlenmedi'}
-                        </span>
+                        <div className="mt-1 flex flex-wrap gap-2 text-xs font-bold">
+                          <span className="rounded-md bg-slate-100 px-2.5 py-1 text-slate-600">
+                            Tahmini: {normalizeLevel(student.level) || 'Belirlenmedi'}
+                          </span>
+                          <span className={`rounded-md px-2.5 py-1 ${student.kesinlesmis_seviye ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
+                            Kesinleşmiş: {normalizeLevel(student.kesinlesmis_seviye) || 'Belirlenmedi'}
+                          </span>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -203,7 +301,7 @@ const InstructorStudents = () => {
                       Sınav Ata
                     </button>
                     <button
-                      onClick={() => setSelectedStudentForTask(student)}
+                      onClick={() => openTaskModal(student)}
                       className="flex-1 flex justify-center items-center gap-2 px-4 py-2.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white font-bold rounded-xl transition-colors text-sm"
                     >
                       <Paperclip className="w-4 h-4" />
@@ -312,7 +410,7 @@ const InstructorStudents = () => {
                 </h3>
                 <p className="text-sm text-emerald-600/80 font-medium mt-1">Hedef Öğrenci: {selectedStudentForTask.ad} {selectedStudentForTask.soyad}</p>
               </div>
-              <button onClick={() => setSelectedStudentForTask(null)} className="p-2 text-emerald-600/60 hover:text-emerald-800 hover:bg-emerald-100 rounded-lg transition-colors">
+              <button type="button" onClick={closeTaskModal} disabled={taskSubmitting} className="p-2 text-emerald-600/60 hover:text-emerald-800 hover:bg-emerald-100 rounded-lg transition-colors disabled:opacity-50">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -322,6 +420,9 @@ const InstructorStudents = () => {
                 <label className="block text-sm font-bold text-slate-700 mb-2">Görev Başlığı</label>
                 <input
                   type="text"
+                  name="title"
+                  value={taskForm.title}
+                  onChange={handleTaskFieldChange}
                   required
                   placeholder="Örn: Dinleme Pratiği Ek Çalışması"
                   className="w-full px-4 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none transition-all text-slate-800"
@@ -330,7 +431,7 @@ const InstructorStudents = () => {
 
               <div>
                 <label className="block text-sm font-bold text-slate-700 mb-2">Materyal Türü</label>
-                <select className="w-full px-4 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none transition-all text-slate-800 bg-white">
+                <select name="taskType" value={taskForm.taskType} onChange={handleTaskFieldChange} className="w-full px-4 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none transition-all text-slate-800 bg-white">
                   <option value="dinleme">Dinleme Egzersizi</option>
                   <option value="okuma">Okuma Parçası</option>
                   <option value="gramer">Gramer Testi</option>
@@ -340,6 +441,9 @@ const InstructorStudents = () => {
               <div>
                 <label className="block text-sm font-bold text-slate-700 mb-2">Eğitmen Notu</label>
                 <textarea
+                  name="message"
+                  value={taskForm.message}
+                  onChange={handleTaskFieldChange}
                   rows="3"
                   required
                   placeholder='Örn: "Dinleme becerin için bu kaydı incele ve soruları yanıtla..."'
@@ -348,34 +452,38 @@ const InstructorStudents = () => {
               </div>
 
               <div>
-                <label className="block text-sm font-bold text-slate-700 mb-2">Son Teslim Tarihi</label>
-                <input
-                  type="date"
-                  required
-                  className="w-full px-4 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none transition-all text-slate-800"
-                />
-              </div>
-
-              <div>
                 <label className="block text-sm font-bold text-slate-700 mb-2">Dosya Yükle</label>
-                <div className="w-full border-2 border-dashed border-slate-300 rounded-xl p-6 flex flex-col items-center justify-center text-center hover:bg-emerald-50 hover:border-emerald-400 transition-all cursor-pointer group">
+                <label className="w-full border-2 border-dashed border-slate-300 rounded-xl p-6 flex flex-col items-center justify-center text-center hover:bg-emerald-50 hover:border-emerald-400 transition-all cursor-pointer group">
                   <UploadCloud className="w-8 h-8 text-slate-400 group-hover:text-emerald-500 mb-2 transition-colors" />
-                  <span className="text-sm font-bold text-slate-600 group-hover:text-emerald-700">Dosya seçin veya buraya bırakın</span>
-                </div>
+                  <span className="text-sm font-bold text-slate-600 group-hover:text-emerald-700">
+                    {taskForm.file ? taskForm.file.name : 'Dosya seçin'}
+                  </span>
+                  <span className="mt-1 text-xs text-slate-400">PDF, ses, video, Word veya görsel · En fazla 50 MB</span>
+                  <input
+                    type="file"
+                    name="file"
+                    required
+                    accept=".pdf,.mp3,.wav,.ogg,.m4a,.mp4,.webm,.doc,.docx,.jpg,.jpeg,.png,.gif,.webp"
+                    onChange={handleTaskFieldChange}
+                    className="sr-only"
+                  />
+                </label>
               </div>
 
-              <label className="flex items-center gap-3 p-4 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer">
-                <input type="checkbox" className="w-4 h-4 text-emerald-600 rounded focus:ring-emerald-500" />
-                <span className="text-sm font-bold text-slate-700">Öğrenciden dosya yüklemesini (teslim) zorunlu kıl</span>
-              </label>
+              {taskError && (
+                <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm font-bold text-rose-700">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  {taskError}
+                </div>
+              )}
 
               <div className="pt-4 border-t border-slate-100 flex justify-end gap-3">
-                <button type="button" onClick={() => setSelectedStudentForTask(null)} className="px-6 py-3 bg-white border border-slate-300 text-slate-700 font-bold rounded-xl hover:bg-slate-50 transition-colors">
+                <button type="button" onClick={closeTaskModal} disabled={taskSubmitting} className="px-6 py-3 bg-white border border-slate-300 text-slate-700 font-bold rounded-xl hover:bg-slate-50 transition-colors disabled:opacity-50">
                   İptal
                 </button>
-                <button type="submit" className="px-8 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-[0_4px_14px_0_rgba(5,150,105,0.39)] hover:shadow-[0_6px_20px_rgba(5,150,105,0.23)] hover:-translate-y-0.5 transition-all flex items-center gap-2">
-                  <CheckCircle className="w-5 h-5" />
-                  Gönder
+                <button type="submit" disabled={taskSubmitting} className="px-8 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-[0_4px_14px_0_rgba(5,150,105,0.39)] hover:shadow-[0_6px_20px_rgba(5,150,105,0.23)] hover:-translate-y-0.5 transition-all flex items-center gap-2 disabled:cursor-not-allowed disabled:opacity-60">
+                  {taskSubmitting ? <Loader2 className="w-5 h-5 animate-spin" /> : <CheckCircle className="w-5 h-5" />}
+                  {taskSubmitting ? 'Gönderiliyor...' : 'Gönder'}
                 </button>
               </div>
             </form>
@@ -394,6 +502,9 @@ const InstructorStudents = () => {
                   Sınav Ataması Yap
                 </h3>
                 <p className="text-sm text-indigo-600/80 font-medium mt-1">Öğrenci: {selectedStudentForExamAssign.ad} {selectedStudentForExamAssign.soyad}</p>
+                <p className="text-xs text-indigo-600/70 font-semibold mt-1">
+                  Tahmini: {estimatedAssignmentLevel || 'Belirlenmedi'} · Kesinleşmiş: {confirmedAssignmentLevel || 'Belirlenmedi'}
+                </p>
               </div>
               <button onClick={() => setSelectedStudentForExamAssign(null)} className="p-2 text-indigo-600/60 hover:text-indigo-800 hover:bg-indigo-100 rounded-lg transition-colors">
                 <X className="w-5 h-5" />
@@ -401,13 +512,23 @@ const InstructorStudents = () => {
             </div>
 
             <form onSubmit={handleAssignExamsSubmit} className="p-6 overflow-y-auto space-y-4">
+              <div className={`rounded-xl border p-4 text-sm font-semibold ${hasConfirmedAssignmentLevel ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+                {hasConfirmedAssignmentLevel
+                  ? `Seviye kesinleşti. Yalnızca ${confirmedAssignmentLevel} seviyesindeki okuma, yazma, dinleme ve gramer sınavları atanabilir.`
+                  : `Seviye henüz kesinleşmedi. ${estimatedAssignmentLevel ? `Yalnızca ${estimatedAssignmentLevel} seviyesindeki ` : 'Yalnızca '}seviye tespit sınavları atanabilir.`}
+              </div>
+
               <p className="text-sm font-bold text-slate-700 mb-2">Lütfen atanacak sınav veya modülleri seçin:</p>
 
               <div className="flex flex-col gap-3">
-                {availableExams.length === 0 ? (
-                  <div className="text-sm text-slate-500 italic">Havuzda uygun sınav bulunmuyor.</div>
+                {eligibleExams.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-sm text-slate-500 italic">
+                    {hasConfirmedAssignmentLevel
+                      ? `${confirmedAssignmentLevel} seviyesinde atanabilir modül sınavı bulunmuyor.`
+                      : `${estimatedAssignmentLevel || 'Uygun'} seviyede seviye tespit sınavı bulunmuyor.`}
+                  </div>
                 ) : (
-                  availableExams.map(exam => (
+                  eligibleExams.map(exam => (
                     <label key={exam.id} className={`flex items-center gap-3 p-4 border rounded-xl transition-all cursor-pointer ${selectedExamIds.includes(exam.id) ? 'bg-indigo-50 border-indigo-200' : 'bg-white border-slate-200 hover:bg-slate-50'}`}>
                       <input
                         type="checkbox"

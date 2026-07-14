@@ -10,6 +10,7 @@ from .views import (
     AdminAssignExamView,
     StudentPendingExamsView,
     StudentAssignedExamsView,
+    StudentOwnEvaluationListView,
     InstructorAssignExamsView,
     InstructorLevelUpStudentView,
     GetStaticExamQuestionsView,
@@ -26,6 +27,7 @@ urlpatterns = [
     path('result/<int:session_id>/', GetExamResultView.as_view(), name='get-result'),
     path('my-assignments/', StudentPendingExamsView.as_view(), name='my-assignments'),
     path('student/available-exams/', StudentAssignedExamsView.as_view(), name='student-assigned-exams'),
+    path('student/evaluations/', StudentOwnEvaluationListView.as_view(), name='student-own-evaluations'),
 
     # Statik Sinav Motoru (Exam Player)
     path('student/get-exam-questions/<int:exam_id>/', GetStaticExamQuestionsView.as_view(), name='get-exam-questions'),
