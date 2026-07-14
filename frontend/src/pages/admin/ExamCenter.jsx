@@ -26,18 +26,22 @@ const QUESTION_TYPE_OPTIONS = [
   { value: 'WRITING', label: 'Yazma', icon: Pencil, color: 'rose' },
 ];
 
-const LANGUAGE_LABELS = {
-  turkce: 'Türkçe',
-  ingilizce: 'İngilizce',
-  almanca: 'Almanca',
+const normalizeLanguage = (value) => {
+  const normalized = String(value || '')
+    .trim()
+    .toLocaleLowerCase('tr-TR')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/ı/g, 'i');
+
+  // Profil endpoint'i kanonik anahtarı döndürür; eski tam departman adlarında ilk sözcük dil anahtarıdır.
+  return normalized.split(/\s+/)[0]?.replace(/[^a-z0-9_-]/g, '') || '';
 };
 
-const normalizeLanguage = (value) => {
-  const normalized = String(value || '').trim().toLocaleLowerCase('tr-TR');
-  if (normalized.includes('ingilizce') || normalized.includes('english')) return 'ingilizce';
-  if (normalized.includes('almanca') || normalized.includes('german') || normalized.includes('deutsch')) return 'almanca';
-  if (normalized.includes('türkçe') || normalized.includes('turkce') || normalized.includes('tömer') || normalized.includes('tomer')) return 'turkce';
-  return '';
+const formatBranchLabel = (value) => {
+  const label = String(value || '').trim().replace(/[_-]+/g, ' ');
+  if (!label) return 'Branş yükleniyor...';
+  return label.replace(/(^|\s)(\p{L})/gu, (match) => match.toLocaleUpperCase('tr-TR'));
 };
 
 const normalizeQuestionType = (value) => {
@@ -61,7 +65,11 @@ const ExamCenter = () => {
     authUser?.department ||
     '';
   const dbLangValue = normalizeLanguage(instructorDepartment);
-  const instructorLanguageLabel = LANGUAGE_LABELS[dbLangValue] || 'Branş yükleniyor...';
+  const instructorLanguageLabel =
+    authPayload?.user?.department_display ||
+    authUser?.instructor_profile?.department_display ||
+    authUser?.department_display ||
+    formatBranchLabel(instructorDepartment);
 
   const mapLang = (value) => normalizeLanguage(value) || value;
 

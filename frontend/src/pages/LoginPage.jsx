@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import logo from '../assets/DAİRESEL LOGO.png';
-import TomerApi from '../services/TomerApi';
 import { useDispatch } from 'react-redux';
 import { login } from '../store/slices/authSlice';
+import { api, storeAuthTokens } from '../services/api';
 import { Loader2, AlertCircle, CheckCircle2, User, GraduationCap } from 'lucide-react';
 
 export default function LoginPage() {
@@ -55,19 +55,13 @@ export default function LoginPage() {
 
         if (response.status === 200) {
           setStatus('success');
-
-          if (response.data.access) {
-            localStorage.setItem('access', response.data.access);
-            localStorage.setItem('access_token', response.data.access);
-            // Axios anlık hafıza güncellemesi (Global interceptorlara bırakmadan işlemi garantiye alıyoruz)
-            axios.defaults.headers.common['Authorization'] = `Bearer ${response.data.access}`;
-          }
-          if (response.data.refresh) {
-            localStorage.setItem('refresh', response.data.refresh);
-            localStorage.setItem('refresh_token', response.data.refresh);
-          }
-
-          dispatch(login(response.data));
+          storeAuthTokens(response.data.access, response.data.refresh);
+          const profileResponse = await api.get('accounts/profile/');
+          dispatch(login({
+            ...response.data,
+            user: profileResponse.data.user,
+            profile: profileResponse.data,
+          }));
 
           if (response.data.user) {
             localStorage.setItem('studentName', `${response.data.user.ad} ${response.data.user.soyad}`);
@@ -94,19 +88,13 @@ export default function LoginPage() {
 
         if (response.status === 200) {
           setStatus('success');
-
-          if (response.data.access) {
-            localStorage.setItem('access', response.data.access);
-            localStorage.setItem('access_token', response.data.access);
-            // Axios anlık hafıza güncellemesi
-            axios.defaults.headers.common['Authorization'] = `Bearer ${response.data.access}`;
-          }
-          if (response.data.refresh) {
-            localStorage.setItem('refresh', response.data.refresh);
-            localStorage.setItem('refresh_token', response.data.refresh);
-          }
-
-          dispatch(login(response.data));
+          storeAuthTokens(response.data.access, response.data.refresh);
+          const profileResponse = await api.get('accounts/profile/');
+          dispatch(login({
+            ...response.data,
+            user: profileResponse.data.user,
+            profile: profileResponse.data,
+          }));
 
           if (response.data.user) {
             localStorage.setItem('instructorName', `${response.data.user.ad} ${response.data.user.soyad}`);

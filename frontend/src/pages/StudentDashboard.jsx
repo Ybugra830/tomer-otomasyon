@@ -12,50 +12,51 @@ import {
 } from 'lucide-react';
 import StudentSidebar from '../components/StudentSidebar';
 const StudentDashboard = () => {
-  const { user } = useAuth();
+  const { user, isAuthenticated, isInitializing } = useAuth();
   const navigate = useNavigate();
   const [availableExams, setAvailableExams] = useState([]);
-  const [realLevel, setRealLevel] = useState('');
+  const [isDashboardLoading, setIsDashboardLoading] = useState(false);
+  const [dashboardError, setDashboardError] = useState('');
+  const restoredProfile = user?.profile;
+  const realLevel = restoredProfile?.kesinSeviye?.toUpperCase() || '';
 
   useEffect(() => {
-    const token = localStorage.getItem('access_token') || localStorage.getItem('access');
-    if (!token) return undefined;
+    // AuthProvider profil yüklemesini tamamlamadan dashboard isteği gönderme.
+    if (isInitializing || !isAuthenticated || !restoredProfile) return undefined;
 
     let isActive = true;
+    const controller = new AbortController();
 
     const fetchDashboardData = async () => {
+      setIsDashboardLoading(true);
+      setDashboardError('');
+
       try {
-        console.log("Sınavlar çekilmeye başlanıyor... Token mevcut:", !!token);
-
-        // 1. Profil Bilgisini Al
-        try {
-          const profileRes = await api.get('accounts/profile/');
-          if (isActive && profileRes.data?.kesinSeviye) {
-            setRealLevel(profileRes.data.kesinSeviye.toUpperCase());
-          }
-        } catch (pErr) {
-          console.error("Profil çekilirken hata oluştu ama devam ediliyor:", pErr);
-          if (pErr.response?.status === 401) return;
-        }
-
-        // 2. Atanan Sınavları Al (Zorunlu ve Net İstek)
-        // URL sonundaki eğik çizgiye (/) ve adrese dikkat edin!
-        const examsRes = await api.get('exams/student/available-exams/');
-        console.log("Backend'den gelen ham sınav verisi:", examsRes.data);
-
+        const examsRes = await api.get('exams/student/available-exams/', {
+          signal: controller.signal,
+        });
         const rawExams = Array.isArray(examsRes.data) ? examsRes.data : [];
         if (isActive) setAvailableExams(rawExams);
-
       } catch (error) {
+        if (error.code === 'ERR_CANCELED') return;
         console.error('Sınav verileri eğitmen havuzundan çekilemedi! Detay:', error);
+        if (isActive) {
+          setDashboardError(
+            error.response?.data?.detail ||
+            'Sınav bilgileri yüklenemedi. Lütfen bağlantınızı kontrol edip tekrar deneyin.'
+          );
+        }
+      } finally {
+        if (isActive) setIsDashboardLoading(false);
       }
     };
     fetchDashboardData();
 
     return () => {
       isActive = false;
+      controller.abort();
     };
-  }, []);
+  }, [isAuthenticated, isInitializing, restoredProfile]);
 
   // DİNAMİK İSİM
   const authUser = user?.user || user;
@@ -95,7 +96,15 @@ const StudentDashboard = () => {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {availableExams.length === 0 ? (
+            {isDashboardLoading ? (
+              <div className="md:col-span-2 bg-white text-slate-600 p-6 rounded-xl border border-slate-200 text-center font-medium animate-pulse">
+                Sınav bilgileri yükleniyor...
+              </div>
+            ) : dashboardError ? (
+              <div className="md:col-span-2 bg-rose-50 text-rose-700 p-6 rounded-xl border border-rose-200 text-center font-medium">
+                {dashboardError}
+              </div>
+            ) : availableExams.length === 0 ? (
               <div className="md:col-span-2 bg-yellow-50 text-yellow-800 p-6 rounded-xl border border-yellow-200 text-center font-medium">
                 Şu an adınıza atanmış aktif sınav bulunmamaktadır, lütfen eğitmeninizden atama yapmasını bekleyiniz.
               </div>

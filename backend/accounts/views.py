@@ -14,9 +14,26 @@ class StudentProfileDetailView(APIView):
     def get(self, request):
         user = request.user
         try:
-            profile = StudentProfile.objects.filter(user=user).first()
+            user.refresh_from_db()
+            profile = (
+                StudentProfile.objects.filter(user=user).first()
+                if user.user_type == 'STUDENT'
+                else None
+            )
+
+            user_data = {
+                'id': user.id,
+                'username': user.username,
+                'first_name': user.first_name,
+                'last_name': user.last_name,
+                'ad': user.first_name,
+                'soyad': user.last_name,
+                'email': user.email or '',
+                'user_type': user.user_type,
+            }
 
             data = {
+                'user': user_data,
                 'adSoyad': f"{user.first_name} {user.last_name}".strip() or user.username,
                 'tcNo': user.username,
                 'email': user.email or '',
@@ -36,6 +53,16 @@ class StudentProfileDetailView(APIView):
                 'discount_document_url': None,
                 'is_profile_complete': False,
             }
+
+            if user.user_type == 'INSTRUCTOR':
+                instructor_profile = InstructorProfile.objects.filter(user=user).first()
+                if instructor_profile:
+                    department = instructor_profile.department or ''
+                    department_display = instructor_profile.get_department_display()
+                    data['department'] = department
+                    data['department_display'] = department_display
+                    user_data['department'] = department
+                    user_data['department_display'] = department_display
 
             if profile:
                 data['language'] = profile.language or ''
@@ -68,7 +95,10 @@ class StudentProfileDetailView(APIView):
                 required = [profile.father_name, profile.mother_name, profile.place_of_birth]
                 data['is_profile_complete'] = all(f and f not in ['-', '', 'Belirtilmedi'] for f in required)
 
-            return Response(data)
+            response = Response(data)
+            response['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+            response['Pragma'] = 'no-cache'
+            return response
 
         except Exception as e:
             print("=== BACKEND HATASI ===")

@@ -18,7 +18,7 @@ const CourseMaterials = () => {
   const [noteSaved, setNoteSaved] = useState(false);
 
   const getAuthHeader = () => ({
-    Authorization: `Bearer ${localStorage.getItem('access_token') || localStorage.getItem('access')}`
+    Authorization: `Bearer ${localStorage.getItem('access_token')}`
   });
 
   // Materyalleri API'den çek

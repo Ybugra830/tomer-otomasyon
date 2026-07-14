@@ -1,6 +1,9 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
+import { useDispatch } from 'react-redux';
+import { login } from '../store/slices/authSlice';
+import { api, storeAuthTokens } from '../services/api';
 
 const AdminLogin = () => {
   const [username, setUsername] = useState('');
@@ -8,6 +11,7 @@ const AdminLogin = () => {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
+  const dispatch = useDispatch();
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -21,7 +25,12 @@ const AdminLogin = () => {
       });
 
       if (response.data.access) {
-        localStorage.setItem('adminToken', response.data.access);
+        storeAuthTokens(response.data.access, response.data.refresh);
+        const profileResponse = await api.get('accounts/profile/');
+        dispatch(login({
+          user: profileResponse.data.user,
+          profile: profileResponse.data,
+        }));
         navigate('/admin-panel');
       }
     } catch (err) {

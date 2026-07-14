@@ -10,7 +10,7 @@ const LiveClasses = () => {
   useEffect(() => {
     const fetchLiveClass = async () => {
       try {
-        const token = localStorage.getItem('access_token') || localStorage.getItem('access');
+        const token = localStorage.getItem('access_token');
         const res = await axios.get('http://127.0.0.1:8000/api/education/student/live-class/', {
           headers: { Authorization: `Bearer ${token}` }
         });

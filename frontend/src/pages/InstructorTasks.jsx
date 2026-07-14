@@ -8,7 +8,7 @@ const InstructorTasks = () => {
     const [isLoading, setIsLoading] = useState(true);
 
     const getAuthHeader = () => ({
-        Authorization: `Bearer ${localStorage.getItem('access_token') || localStorage.getItem('access')}`
+        Authorization: `Bearer ${localStorage.getItem('access_token')}`
     });
 
     // ─── Görevleri API'den çek ───

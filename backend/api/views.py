@@ -7,6 +7,11 @@ from .models import (
     Aday, KursYuzYuze, KursCevrimIci, SinavYuzYuze, SinavCevrimIci
 )
 from django.utils import timezone
+from accounts.language_utils import (
+    filter_profiles_by_language,
+    get_instructor_language,
+    get_language_display,
+)
 
 # 1. REFERANS VERİLERİ (SADECE OKUMA - GET)
 
@@ -436,51 +441,18 @@ class InstructorDashboardSummaryView(APIView):
         if user.user_type != 'INSTRUCTOR':
             return Response({'error': 'Yetkiniz yok.'}, status=status.HTTP_403_FORBIDDEN)
 
-        try:
-            import unicodedata
-
-            def normalize_search_text(value):
-                normalized = unicodedata.normalize('NFKD', str(value or '').lower())
-                return ''.join(ch for ch in normalized if not unicodedata.combining(ch))
-
-            instructor_profile = request.user.instructor_profile
-            dept_raw = normalize_search_text(getattr(instructor_profile, 'department', ''))
-
-            dept_display = ''
-            if hasattr(instructor_profile, 'get_department_display'):
-                dept_display = normalize_search_text(instructor_profile.get_department_display())
-
-            search_text = f"{dept_raw} {dept_display}".strip()
-        except Exception:
-            search_text = ''
-
-        instructor_lang = ''
-        if 'ing' in search_text or 'english' in search_text:
-            instructor_lang = 'ingilizce'
-        elif 'tür' in search_text or 'turk' in search_text or 'tömer' in search_text or 'tomer' in search_text:
-            instructor_lang = 'türkçe'
-        elif 'alm' in search_text or 'german' in search_text:
-            instructor_lang = 'almanca'
-
         from accounts.models import StudentProfile
-
-        language_variants = {
-            'ingilizce': ['İngilizce', 'ingilizce', 'İNGİLİZCE', 'Ingilizce', 'English', 'english'],
-            'türkçe': ['Türkçe', 'türkçe', 'TÜRKÇE', 'Turkce', 'turkce', 'Tömer', 'tömer'],
-            'almanca': ['Almanca', 'almanca', 'ALMANCA', 'German', 'german'],
-        }
-
-        if instructor_lang:
-            my_students_qs = StudentProfile.objects.filter(
-                language__in=language_variants.get(instructor_lang, [])
-            )
-        else:
-            my_students_qs = StudentProfile.objects.none()
+        instructor_lang = get_instructor_language(request.user)
+        my_students_qs = filter_profiles_by_language(
+            StudentProfile.objects.all(),
+            instructor_lang,
+        )
 
         active_students_count = my_students_qs.filter(user__is_active=True).count()
 
         from exams.models import StudentAnswer
         pending_assignments_count = StudentAnswer.objects.filter(
+            student__student_profile__in=my_students_qs,
             score__isnull=True,
             text_answer__isnull=False,
         ).exclude(
@@ -508,16 +480,13 @@ class InstructorDashboardSummaryView(APIView):
                 'durum': 'Aktif' if u.is_active else 'Beklemede'
             })
 
-        branch_display_map = {
-            'türkçe': 'Türkçe',
-            'ingilizce': 'İngilizce',
-            'almanca': 'Almanca',
-            '': 'Diğer',
-        }
-        instructor_branch = branch_display_map.get(instructor_lang, instructor_lang)
+        instructor_branch = get_language_display(instructor_lang)
 
-        return Response({
+        response = Response({
             'stats': stats,
             'student_list': student_list,
             'instructor_branch': instructor_branch,
         }, status=status.HTTP_200_OK)
+        response['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+        response['Pragma'] = 'no-cache'
+        return response

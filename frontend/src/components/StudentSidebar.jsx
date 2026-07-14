@@ -12,7 +12,7 @@ import {
   FileBadge,
   Target
 } from 'lucide-react';
-import axios from 'axios';
+import { api } from '../services/api';
 
 const StudentSidebar = () => {
   const navigate = useNavigate();
@@ -43,10 +43,9 @@ const StudentSidebar = () => {
     if (!isActiveUser) return;
     const fetchUnread = async () => {
       try {
-        const token = localStorage.getItem('access_token') || localStorage.getItem('access');
+        const token = localStorage.getItem('access_token');
         if (!token) return;
-        const headers = { Authorization: `Bearer ${token}` };
-        const res = await axios.get('http://127.0.0.1:8000/api/communications/student/announcements/unread/', { headers });
+        const res = await api.get('communications/student/announcements/unread/');
 
         const latestId = res.data.latest_id;
         const lastRead = parseInt(localStorage.getItem('last_read_announcement_id') || '0', 10);

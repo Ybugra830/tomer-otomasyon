@@ -5,6 +5,14 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.parsers import JSONParser, MultiPartParser, FormParser
 from .models import CourseMaterial, StudentNote, MaterialCategory, InstructorTask, LiveClass
 from accounts.models import StudentProfile, CustomUser
+from accounts.language_utils import (
+    canonicalize_language,
+    filter_profiles_by_language,
+    get_instructor_language,
+    get_language_aliases,
+    get_language_display,
+    get_student_language,
+)
 
 
 # ==============================================================================
@@ -14,76 +22,30 @@ from accounts.models import StudentProfile, CustomUser
 # CourseMaterial.language 'turkce','ingilizce','almanca' gibi
 # ==============================================================================
 
-# department key → olası tüm varyasyonlar (büyük/küçük harf, Türkçe karakter farkı)
-LANGUAGE_ALIASES = {
-    'turkce':    ['turkce', 'türkçe', 'turkish', 'tömer', 'tomer'],
-    'ingilizce': ['ingilizce', 'İngilizce', 'english', 'eng', 'ingilizce hazırlık koordinatörlüğü'],
-    'almanca':   ['almanca', 'german', 'deutsch', 'almanca hazırlık koordinatörlüğü'],
-}
+LANGUAGE_ALIASES = get_language_aliases()
 
 
 def _normalize_language(raw_value):
-    """
-    Herhangi bir formattaki dil değerini, veritabanı standart key'ine çevirir.
-    Örn: 'Türkçe' → 'turkce', 'İngilizce Hazırlık' → 'ingilizce', 'almanca' → 'almanca'
-    Eşleşme bulunamazsa orijinal değeri küçük harfle döndürür.
-    """
-    if not raw_value:
-        return ''
-    val = raw_value.strip().lower()
-    for canonical_key, aliases in LANGUAGE_ALIASES.items():
-        for alias in aliases:
-            if alias.lower() in val or val in alias.lower():
-                return canonical_key
-    return val
+    return canonicalize_language(raw_value)
 
 
 def _get_display_language(canonical_key):
-    """
-    Veritabanı key'inden insanca okunabilir Türkçe dil ismi döndürür.
-    Örn: 'turkce' → 'Türkçe', 'ingilizce' → 'İngilizce'
-    """
-    display_map = {
-        'turkce': 'Türkçe',
-        'ingilizce': 'İngilizce',
-        'almanca': 'Almanca',
-        'diger': 'Diğer',
-    }
-    return display_map.get(canonical_key, canonical_key)
+    return get_language_display(canonical_key)
 
 
 def _get_instructor_language(user):
-    """Eğitmenin department değerini normalize edilmiş canonical key olarak döndürür."""
-    try:
-        dept = user.instructor_profile.department
-        return _normalize_language(dept)
-    except Exception:
-        return ''
+    return get_instructor_language(user)
 
 
 def _get_student_language(user):
-    """Öğrencinin language değerini normalize edilmiş canonical key olarak döndürür."""
-    try:
-        lang = user.student_profile.language
-        return _normalize_language(lang)
-    except Exception:
-        return ''
+    return get_student_language(user)
 
 
 def _filter_students_by_language(instructor_canonical_lang):
-    """
-    Eğitmenin canonical dil key'ine göre StudentProfile filtresi.
-    Hem 'turkce' hem 'Türkçe' gibi varyasyonları yakalayabilmek için
-    LANGUAGE_ALIASES üzerinden tüm olası varyasyonları OR ile sorgular.
-    """
-    from django.db.models import Q
-
-    aliases = LANGUAGE_ALIASES.get(instructor_canonical_lang, [instructor_canonical_lang])
-    q = Q()
-    for alias in aliases:
-        q |= Q(language__icontains=alias)
-    
-    return StudentProfile.objects.filter(q).select_related('user')
+    return filter_profiles_by_language(
+        StudentProfile.objects.select_related('user'),
+        instructor_canonical_lang,
+    )
 
 
 # ==============================================================================

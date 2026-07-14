@@ -9,6 +9,7 @@ from rest_framework import status
 from django.shortcuts import get_object_or_404
 from django.db import transaction
 from django.core.exceptions import ObjectDoesNotExist
+from django.utils import timezone
 
 from .models import (
     LevelExam,
@@ -22,7 +23,7 @@ from .models import (
 )
 from api.models import Seviye
 from accounts.models import StudentProfile, CustomUser
-from education.views import LANGUAGE_ALIASES
+from accounts.language_utils import canonicalize_language
 
 
 logger = logging.getLogger(__name__)
@@ -135,28 +136,16 @@ def _get_instructor_branch_safe(user):
     except (AttributeError, ObjectDoesNotExist):
         return None
 
-    normalized_department = _normalize_language(department)
-    return normalized_department if normalized_department in LANGUAGE_ALIASES else None
+    return _normalize_language(department)
 
 
 def _normalize_language(value):
-    def normalize_text(raw_value):
-        normalized = unicodedata.normalize('NFKD', str(raw_value or '').strip().casefold())
-        return ''.join(char for char in normalized if not unicodedata.combining(char))
-
-    normalized_value = normalize_text(value)
-    if not normalized_value:
-        return None
-
-    for canonical_language, aliases in LANGUAGE_ALIASES.items():
-        candidates = (canonical_language, *aliases)
-        if any(
-            normalize_text(alias) in normalized_value
-            or normalized_value in normalize_text(alias)
-            for alias in candidates
-        ):
-            return canonical_language
-    return None
+    """Tüm modüllerle aynı katalogdan kanonik dil/branş anahtarını üretir."""
+    canonical = canonicalize_language(value)
+    supported_languages = {
+        key for key, _display_name in LevelExam._meta.get_field('language').choices
+    }
+    return canonical if canonical in supported_languages else None
 
 
 def _get_instructor_language(user):
@@ -420,8 +409,9 @@ class AdminQuestionPoolView(APIView):
         return _get_instructor_branch_safe(request.user)
 
     def get(self, request):
-        # --- Tenant Isolation: Eğitmen kendi dilini, Admin hepsini görür ---
-        if request.user.user_type == 'INSTRUCTOR':
+        request.user.refresh_from_db()
+        user_type = getattr(request.user, 'user_type', None)
+        if user_type == 'INSTRUCTOR':
             instructor_branch = _get_instructor_branch_safe(request.user)
             if instructor_branch is None:
                 return Response(
@@ -430,8 +420,13 @@ class AdminQuestionPoolView(APIView):
                 )
             # İstemciden dil parametresi gelse bile eğitmen yalnızca kendi branşını görebilir.
             queryset = Question.objects.filter(language=instructor_branch)
-        else:
+        elif user_type == 'ADMIN':
             queryset = Question.objects.all()
+        else:
+            return Response(
+                {'error': 'Yetkiniz yok.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         level = request.query_params.get('level')
         is_reading = request.query_params.get('is_reading')
@@ -480,6 +475,13 @@ class AdminQuestionPoolView(APIView):
         return Response(data)
 
     def post(self, request):
+        user_type = getattr(request.user, 'user_type', None)
+        if user_type not in {'ADMIN', 'INSTRUCTOR'}:
+            return Response(
+                {'error': 'Yetkiniz yok.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         print("===== GELEN SORU VERISI =====")
         print(request.data)
         print("=============================")
@@ -532,7 +534,7 @@ class AdminQuestionPoolView(APIView):
             audio_file = request.FILES.get('audio_file')
 
             # NOT-NULL CONSTRAINT ZIRHI: Eğitmen ise branşı zorla ata, Admin ise formdan al
-            if request.user.user_type == 'INSTRUCTOR':
+            if user_type == 'INSTRUCTOR':
                 final_language = self._get_instructor_language_safe(request)
                 if final_language is None:
                     return Response(
@@ -618,6 +620,7 @@ class AdminExamListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        request.user.refresh_from_db()
         user_type = getattr(request.user, 'user_type', None)
 
         if user_type == 'INSTRUCTOR':
@@ -647,7 +650,10 @@ class AdminExamListView(APIView):
                 'duration': e.duration,
                 'is_published': e.is_published,
             })
-        return Response(data)
+        response = Response(data)
+        response['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+        response['Pragma'] = 'no-cache'
+        return response
 
     def post(self, request):
         user_type = getattr(request.user, 'user_type', None)
@@ -982,6 +988,7 @@ class StudentAssignedExamsView(APIView):
 
     def get(self, request):
         try:
+            request.user.refresh_from_db()
             assignments = self.get_assignment_queryset(request)
             data = []
 
@@ -1006,12 +1013,17 @@ class StudentAssignedExamsView(APIView):
                     },
                 })
 
-            return Response(data, status=status.HTTP_200_OK)
+            response = Response(data, status=status.HTTP_200_OK)
+            response['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+            response['Pragma'] = 'no-cache'
+            return response
 
         except Exception:
-            import traceback
-            traceback.print_exc()
-            return Response([], status=status.HTTP_200_OK)
+            logger.exception('Öğrenci dashboard sınavları yüklenemedi.')
+            return Response(
+                {'detail': 'Sınav bilgileri şu anda yüklenemiyor. Lütfen tekrar deneyin.'},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
 
 # ==============================================================
 #  9.1) InstructorAssignExamsView -- Eğitmenin Öğrenciye Toplu Sınav Ataması
@@ -1066,7 +1078,13 @@ class InstructorAssignExamsView(APIView):
                         existing.status = 'BEKLIYOR'
                         existing.achieved_score = None
                         existing.assigned_by = request.user
-                        existing.save()
+                        existing.assigned_at = timezone.now()
+                        existing.save(update_fields=[
+                            'status',
+                            'achieved_score',
+                            'assigned_by',
+                            'assigned_at',
+                        ])
                         assigned_count += 1
                     # Zaten BEKLIYOR/BASLATILDI ise dokunma (tekrar atama gereksiz)
                 else:
@@ -1417,8 +1435,10 @@ class InstructorStudentEvaluationDetailView(APIView):
         return student, profile, None
 
     @staticmethod
-    def _fallback_score(student, exam, module):
+    def _fallback_score(student, exam, module, reset_at=None):
         answers = StudentAnswer.objects.filter(student=student, exam=exam)
+        if reset_at is not None:
+            answers = answers.filter(submitted_at__gt=reset_at)
         graded_scores = list(
             answers.filter(score__isnull=False).values_list('score', flat=True)
         )
@@ -1448,11 +1468,22 @@ class InstructorStudentEvaluationDetailView(APIView):
         scores = {field: None for field in self.score_fields}
         sources = {}
 
+        last_evaluation = (
+            StudentLevelEvaluation.objects
+            .filter(student=student)
+            .order_by('-created_at', '-id')
+            .first()
+        )
+        reset_at = last_evaluation.created_at if last_evaluation else None
+
         completed_assignments = StudentExamAssignment.objects.filter(
             student=student,
             status='TAMAMLANDI',
             exam__language__iexact=instructor_branch,
         ).select_related('exam', 'exam__level')
+        if reset_at is not None:
+            # Assignment modelinde completion/updated_at yok; yeni dönem sınırı assigned_at'tir.
+            completed_assignments = completed_assignments.filter(assigned_at__gt=reset_at)
 
         for module, score_field in self.module_field_map.items():
             assignment = completed_assignments.filter(
@@ -1464,7 +1495,12 @@ class InstructorStudentEvaluationDetailView(APIView):
             score = assignment.achieved_score
             score_source = 'achieved_score' if score is not None else None
             if score is None:
-                score, score_source = self._fallback_score(student, assignment.exam, module)
+                score, score_source = self._fallback_score(
+                    student,
+                    assignment.exam,
+                    module,
+                    reset_at=reset_at,
+                )
 
             scores[score_field] = round(float(score), 2) if score is not None else None
             sources[module.lower()] = {

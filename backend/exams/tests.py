@@ -32,6 +32,17 @@ class ExamSecurityAndCompletionTests(TestCase):
             correct_answer='A',
         )
         cls.english_exam.questions.add(cls.english_question)
+        cls.german_question = Question.objects.create(
+            level=cls.level,
+            language='almanca',
+            text='German question',
+            option_a='Ja',
+            option_b='Nein',
+            option_c='Vielleicht',
+            option_d='Andere',
+            correct_answer='A',
+        )
+        cls.german_exam.questions.add(cls.german_question)
 
         cls.instructor = CustomUser.objects.create_user(
             username='english-instructor',
@@ -65,6 +76,51 @@ class ExamSecurityAndCompletionTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual([exam['id'] for exam in response.data], [self.english_exam.id])
+        self.assertIn('no-store', response['Cache-Control'])
+
+    def test_question_pool_ignores_client_language_and_enforces_instructor_branch(self):
+        self.client.force_authenticate(self.instructor)
+
+        response = self.client.get('/api/exams/admin/questions/?language=almanca')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([question['id'] for question in response.data], [self.english_question.id])
+
+    def test_instructor_question_creation_overrides_client_language(self):
+        self.client.force_authenticate(self.instructor)
+
+        response = self.client.post(
+            '/api/exams/admin/questions/',
+            {
+                'level': 'A1',
+                'language': 'almanca',
+                'text': 'Instructor branch question',
+                'question_type': 'GRAMMAR',
+                'option_a': 'A',
+                'option_b': 'B',
+                'option_c': 'C',
+                'option_d': 'D',
+                'correct_answer': 'A',
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 201)
+        created_question = Question.objects.get(id=response.data['question_id'])
+        self.assertEqual(created_question.language, 'ingilizce')
+
+    def test_student_cannot_read_or_create_admin_questions(self):
+        self.client.force_authenticate(self.student)
+
+        get_response = self.client.get('/api/exams/admin/questions/')
+        post_response = self.client.post(
+            '/api/exams/admin/questions/',
+            {'level': 'A1', 'text': 'Unauthorized question'},
+            format='json',
+        )
+
+        self.assertEqual(get_response.status_code, 403)
+        self.assertEqual(post_response.status_code, 403)
 
     def test_instructor_without_branch_is_forbidden(self):
         self.client.force_authenticate(self.unassigned_instructor)
@@ -117,6 +173,7 @@ class ExamSecurityAndCompletionTests(TestCase):
         dashboard_response = self.client.get('/api/exams/student/available-exams/')
         self.assertEqual(dashboard_response.status_code, 200)
         self.assertEqual(dashboard_response.data, [])
+        self.assertIn('no-store', dashboard_response['Cache-Control'])
 
     def test_submission_without_active_assignment_rolls_back_answers(self):
         self.client.force_authenticate(self.student)
@@ -320,6 +377,51 @@ class StudentLevelEvaluationApiTests(TestCase):
         self.assertEqual(response.data['sources']['grammar']['assignment_id'], assignments['GRAMMAR'].id)
         self.assertEqual(response.data['sources']['writing']['source'], 'student_answer_score')
         self.assertEqual(response.data['average_score'], 79.38)
+
+    def test_get_resets_module_scores_after_latest_evaluation(self):
+        self._create_completed_assignments()
+        StudentLevelEvaluation.objects.create(
+            student=self.student,
+            instructor=self.instructor,
+            evaluated_level='B1',
+            grammar_score=82.5,
+            reading_score=75.0,
+            listening_score=90.0,
+            writing_score=70.0,
+            average_score=79.38,
+            is_passed=False,
+            assigned_new_level='B1',
+        )
+        self.client.force_authenticate(self.instructor)
+
+        reset_response = self.client.get(
+            f'/api/exams/instructor/student-evaluation/{self.student.id}/'
+        )
+
+        self.assertEqual(reset_response.status_code, 200)
+        self.assertTrue(all(score is None for score in reset_response.data['scores'].values()))
+        self.assertIsNone(reset_response.data['average_score'])
+        self.assertEqual(reset_response.data['sources'], {})
+
+        grammar_exam, _question = self.exams['GRAMMAR']
+        new_assignment = StudentExamAssignment.objects.create(
+            student=self.student,
+            exam=grammar_exam,
+            assigned_by=self.instructor,
+            status='TAMAMLANDI',
+            achieved_score=88.0,
+        )
+
+        new_period_response = self.client.get(
+            f'/api/exams/instructor/student-evaluation/{self.student.id}/'
+        )
+
+        self.assertEqual(new_period_response.status_code, 200)
+        self.assertEqual(new_period_response.data['scores']['grammar_score'], 88.0)
+        self.assertEqual(
+            new_period_response.data['sources']['grammar']['assignment_id'],
+            new_assignment.id,
+        )
 
     def test_get_forbids_non_instructor_and_wrong_branch(self):
         for user in (self.student, self.german_instructor):

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import TomerApi from '../../services/TomerApi';
+import { clearAuthTokens } from '../../services/api';
 import {
     User,
     ArrowRight,
@@ -41,7 +42,7 @@ const RegistrationComplete = () => {
     const fetchProfile = async () => {
         try {
             setLoading(true);
-            const token = localStorage.getItem('access_token') || localStorage.getItem('access');
+            const token = localStorage.getItem('access_token');
 
             const res = await axios.get('http://127.0.0.1:8000/api/accounts/profile/', {
                 headers: {
@@ -92,7 +93,7 @@ const RegistrationComplete = () => {
         setUpdateMsg(null);
 
         try {
-            const token = localStorage.getItem('access') || localStorage.getItem('access_token');
+            const token = localStorage.getItem('access_token');
             const formDataToSend = new FormData();
 
             Object.keys(formData).forEach(key => {
@@ -179,7 +180,7 @@ const RegistrationComplete = () => {
                             </div>
                             <button
                                 type="button"
-                                onClick={() => { localStorage.clear(); navigate('/login'); }}
+                                onClick={() => { clearAuthTokens(); navigate('/login'); }}
                                 className="text-slate-400 hover:text-white transition-colors"
                                 title="Çıkış Yap"
                             >

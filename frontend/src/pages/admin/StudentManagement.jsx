@@ -34,7 +34,7 @@ const StudentManagement = () => {
   const fetchStudents = async () => {
     setLoading(true);
     try {
-      const token = localStorage.getItem('adminToken');
+      const token = localStorage.getItem('access_token');
       const response = await axios.get(`${API_BASE}/admin-dashboard-bekleyenler/`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {}
       });

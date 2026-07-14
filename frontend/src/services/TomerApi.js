@@ -1,8 +1,4 @@
-import axios from 'axios';
-
-const api = axios.create({
-  baseURL: 'http://localhost:8000/api/',
-});
+import { api } from './api';
 
 export const getDiller = async () => {
   try {
@@ -125,12 +121,7 @@ export const ogrenciLogin = async (formData) => {
 
 export const getStudentProfile = async () => {
   try {
-    const token = localStorage.getItem('access') || localStorage.getItem('access_token');
-    const response = await api.get('accounts/profile/', {
-      headers: {
-        Authorization: `Bearer ${token}`
-      }
-    });
+    const response = await api.get('accounts/profile/');
     return response.data;
   } catch (error) {
     console.error('Error fetching student profile:', error);
@@ -140,12 +131,7 @@ export const getStudentProfile = async () => {
 
 export const getMyPendingExams = async () => {
   try {
-    const token = localStorage.getItem('access') || localStorage.getItem('access_token');
-    const response = await api.get('exams/my-assignments/', {
-      headers: {
-        Authorization: `Bearer ${token}`
-      }
-    });
+    const response = await api.get('exams/my-assignments/');
     return response.data;
   } catch (error) {
     console.error('Error fetching pending exams:', error);

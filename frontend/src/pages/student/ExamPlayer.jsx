@@ -38,7 +38,7 @@ const ExamPlayer = () => {
 
         const fetchExamData = async () => {
             try {
-                const token = localStorage.getItem('access_token') || localStorage.getItem('access');
+                const token = localStorage.getItem('access_token');
                 if (!token) {
                     throw new Error('Oturum bilgisi bulunamadı. Lütfen tekrar giriş yapın.');
                 }

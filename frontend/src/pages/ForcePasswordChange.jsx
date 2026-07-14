@@ -34,7 +34,7 @@ export default function ForcePasswordChange() {
         new_password: formData.newPassword
       }, {
         headers: {
-          Authorization: `Bearer ${localStorage.getItem('access_token') || localStorage.getItem('access')}`
+          Authorization: `Bearer ${localStorage.getItem('access_token')}`
         }
       });
 
