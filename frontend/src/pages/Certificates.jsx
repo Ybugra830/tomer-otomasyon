@@ -1,99 +1,120 @@
-import React from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { AlertCircle, Award, Download, FileBadge2, Loader2, RefreshCw } from 'lucide-react';
 import StudentSidebar from '../components/StudentSidebar';
-import { Award, Lock, Download } from 'lucide-react';
+import { api } from '../services/api';
+
+const formatDate = (value) => {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? '—'
+    : new Intl.DateTimeFormat('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric' }).format(date);
+};
 
 const Certificates = () => {
-  const certificates = [
-    {
-      id: 1,
-      title: 'A1 Başarı Sertifikası',
-      status: 'unlocked',
-      date: '01.04.2026'
-    },
-    {
-      id: 2,
-      title: 'A2 Başarı Sertifikası',
-      status: 'unlocked',
-      date: '05.05.2026'
-    },
-    {
-      id: 3,
-      title: 'B1 Başarı Sertifikası',
-      status: 'locked',
-      date: null
+  const [certificates, setCertificates] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [downloadingId, setDownloadingId] = useState(null);
+
+  const fetchCertificates = useCallback(async (signal) => {
+    setIsLoading(true);
+    setError('');
+    try {
+      const response = await api.get('education/student/certificates/', { signal });
+      setCertificates(Array.isArray(response.data) ? response.data : []);
+    } catch (requestError) {
+      if (requestError.code !== 'ERR_CANCELED') {
+        setError(requestError.response?.data?.error || 'Sertifikalar yüklenemedi. Lütfen tekrar deneyin.');
+      }
+    } finally {
+      if (!signal?.aborted) setIsLoading(false);
     }
-  ];
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchCertificates(controller.signal);
+    return () => controller.abort();
+  }, [fetchCertificates]);
+
+  const downloadCertificate = async (certificate) => {
+    setDownloadingId(certificate.id);
+    setError('');
+    try {
+      const response = await api.get(certificate.download_url, { responseType: 'blob' });
+      const objectUrl = window.URL.createObjectURL(response.data);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = `TOMER_${certificate.level}_Sertifika.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(objectUrl);
+    } catch (requestError) {
+      setError(requestError.response?.data?.error || 'Sertifika indirilemedi. Lütfen tekrar deneyin.');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
 
   return (
-    <div className="w-full min-h-[85vh] flex flex-col md:flex-row rounded-2xl overflow-hidden shadow-2xl border border-slate-200">
-      
-      {/* Sidebar */}
+    <div className="flex min-h-[85vh] w-full flex-col overflow-hidden rounded-2xl border border-slate-200 shadow-2xl md:flex-row">
       <StudentSidebar />
-
-      {/* Main Content */}
-      <main className="flex-grow bg-slate-50 p-6 md:p-10 overflow-auto">
-        <div className="max-w-5xl mx-auto space-y-8">
-          
-          <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 flex items-center gap-4">
-            <div className="w-12 h-12 bg-indigo-50 rounded-xl flex items-center justify-center shrink-0">
-              <Award className="w-6 h-6 text-indigo-600" />
+      <main className="flex-grow overflow-auto bg-slate-50 p-6 md:p-10">
+        <div className="mx-auto max-w-5xl space-y-8">
+          <div className="flex items-center gap-4 rounded-2xl border border-slate-100 bg-white p-6 shadow-sm">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-indigo-50">
+              <Award className="h-6 w-6 text-indigo-600" />
             </div>
             <div>
               <h1 className="text-3xl font-bold text-slate-800">Sertifikalarım</h1>
-              <p className="text-slate-500 mt-1">Başarıyla tamamladığınız kurların resmi belgelerini buradan indirebilirsiniz.</p>
+              <p className="mt-1 text-slate-500">Eğitmenleriniz tarafından yüklenen resmi kur sertifikalarını güvenle indirebilirsiniz.</p>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-            {certificates.map((cert) => {
-              const isLocked = cert.status === 'locked';
+          {error && (
+            <div className="flex items-center justify-between gap-4 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-rose-700">
+              <div className="flex items-center gap-2 text-sm font-bold"><AlertCircle className="h-5 w-5 shrink-0" />{error}</div>
+              <button type="button" onClick={() => fetchCertificates()} className="flex shrink-0 items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-sm font-bold text-white">
+                <RefreshCw className="h-4 w-4" /> Tekrar Dene
+              </button>
+            </div>
+          )}
 
-              return (
-                <div 
-                  key={cert.id} 
-                  className={`bg-white rounded-3xl p-8 border shadow-sm flex flex-col items-center text-center transition-all duration-300 ${
-                    isLocked 
-                      ? 'border-slate-100 opacity-70 bg-slate-50/50' 
-                      : 'border-emerald-100 hover:shadow-xl hover:-translate-y-2'
-                  }`}
-                >
-                  {/* Icon Container */}
-                  <div className={`w-24 h-24 rounded-full flex items-center justify-center mb-6 relative ${
-                    isLocked ? 'bg-slate-100 text-slate-400' : 'bg-emerald-50 text-emerald-500'
-                  }`}>
-                    {isLocked ? <Lock className="w-10 h-10" /> : <Award className="w-12 h-12" />}
-                    {!isLocked && (
-                      <span className="absolute -bottom-1 -right-1 w-8 h-8 bg-white rounded-full flex items-center justify-center shadow-sm">
-                        <span className="w-6 h-6 bg-emerald-500 rounded-full flex items-center justify-center text-white text-xs font-bold">✓</span>
-                      </span>
-                    )}
+          {isLoading ? (
+            <div className="flex flex-col items-center justify-center py-20 text-indigo-600">
+              <Loader2 className="mb-4 h-10 w-10 animate-spin" />
+              <p className="font-semibold">Sertifikalar yükleniyor...</p>
+            </div>
+          ) : certificates.length === 0 ? (
+            <div className="flex flex-col items-center rounded-3xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
+              <FileBadge2 className="mb-4 h-14 w-14 text-slate-300" />
+              <h2 className="text-xl font-bold text-slate-700">Henüz sertifikanız bulunmuyor</h2>
+              <p className="mt-2 max-w-md text-sm text-slate-500">Eğitmeniniz bir kur sertifikası yüklediğinde yalnızca yüklenen seviye burada görünecek.</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-8 md:grid-cols-2 lg:grid-cols-3">
+              {certificates.map((certificate) => (
+                <article key={certificate.id} className="flex flex-col items-center rounded-3xl border border-emerald-100 bg-white p-8 text-center shadow-sm transition duration-300 hover:-translate-y-1 hover:shadow-xl">
+                  <div className="relative mb-6 flex h-24 w-24 items-center justify-center rounded-full bg-emerald-50 text-emerald-500">
+                    <Award className="h-12 w-12" />
+                    <span className="absolute -bottom-1 -right-1 flex h-8 w-8 items-center justify-center rounded-full bg-white shadow-sm">
+                      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500 text-xs font-bold text-white">✓</span>
+                    </span>
                   </div>
-                  
-                  {/* Title & Info */}
-                  <h3 className="text-xl font-extrabold text-slate-800 mb-2">{cert.title}</h3>
-                  
-                  {!isLocked ? (
-                    <p className="text-sm font-semibold text-emerald-600 mb-8 bg-emerald-50 px-3 py-1 rounded-full">Kazanım Tarihi: {cert.date}</p>
-                  ) : (
-                    <p className="text-sm font-medium text-slate-400 mb-8 px-3 py-1">Henüz hak kazanılmadı</p>
-                  )}
-
-                  {/* Action Button */}
-                  {isLocked ? (
-                    <div className="mt-auto w-full py-3.5 px-4 bg-slate-100 text-slate-500 text-sm font-bold rounded-xl border border-slate-200">
-                      Önce {cert.title.split(' ')[0]} Kurunu Tamamlayın
-                    </div>
-                  ) : (
-                    <button className="mt-auto w-full py-3.5 px-4 bg-emerald-500 text-white hover:bg-emerald-600 transition-colors shadow-md hover:shadow-lg text-sm font-bold rounded-xl flex items-center justify-center gap-2">
-                      <Download className="w-4 h-4" />
-                      PDF Olarak İndir
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
+                  <div className="mb-3 rounded-full bg-indigo-50 px-4 py-1 text-sm font-black text-indigo-700">{certificate.level} Kuru</div>
+                  <h2 className="mb-2 text-xl font-extrabold text-slate-800">{certificate.level} Başarı Sertifikası</h2>
+                  <p className="text-sm font-semibold text-emerald-600">Yüklenme Tarihi: {formatDate(certificate.created_at)}</p>
+                  <p className="mb-8 mt-2 text-xs font-medium text-slate-400">Eğitmen: {certificate.instructor_name}</p>
+                  <button type="button" onClick={() => downloadCertificate(certificate)} disabled={downloadingId === certificate.id} className="mt-auto flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3.5 text-sm font-bold text-white shadow-md transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-60">
+                    {downloadingId === certificate.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+                    {downloadingId === certificate.id ? 'İndiriliyor...' : 'PDF Olarak İndir'}
+                  </button>
+                </article>
+              ))}
+            </div>
+          )}
         </div>
       </main>
     </div>

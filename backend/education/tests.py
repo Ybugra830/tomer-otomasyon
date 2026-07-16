@@ -1,14 +1,17 @@
 import shutil
 import tempfile
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
 from accounts.models import CustomUser
-from .models import InstructorTask
+from exams.models import StudentLevelEvaluation
+from .models import InstructorTask, StudentCertificate
 
 
 class InstructorTaskApiTests(APITestCase):
@@ -165,3 +168,185 @@ class InstructorTaskApiTests(APITestCase):
         self.client.force_authenticate(self.instructor)
         forbidden = self.client.get(self.tasks_url)
         self.assertEqual(forbidden.status_code, status.HTTP_403_FORBIDDEN)
+
+
+class StudentCertificateApiTests(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.media_root = tempfile.mkdtemp()
+        cls.settings_override = override_settings(MEDIA_ROOT=cls.media_root)
+        cls.settings_override.enable()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.settings_override.disable()
+        shutil.rmtree(cls.media_root, ignore_errors=True)
+        super().tearDownClass()
+
+    def setUp(self):
+        self.instructor = CustomUser.objects.create_user(
+            username='certificate-instructor', password='test', user_type='INSTRUCTOR',
+            first_name='Seda', last_name='Hoca',
+        )
+        self.instructor.instructor_profile.department = 'ingilizce'
+        self.instructor.instructor_profile.save(update_fields=['department'])
+
+        self.student = CustomUser.objects.create_user(
+            username='certificate-student', password='test', user_type='STUDENT',
+            first_name='Deniz', last_name='Öğrenci',
+        )
+        self.student.student_profile.language = 'İngilizce'
+        self.student.student_profile.level = 'B1'
+        self.student.student_profile.save(update_fields=['language', 'level'])
+
+        self.other_student = CustomUser.objects.create_user(
+            username='certificate-other', password='test', user_type='STUDENT',
+        )
+        self.other_student.student_profile.language = 'Almanca'
+        self.other_student.student_profile.level = 'B1'
+        self.other_student.student_profile.save(update_fields=['language', 'level'])
+
+        StudentLevelEvaluation.objects.create(
+            student=self.student,
+            instructor=self.instructor,
+            evaluated_level='B1',
+            average_score=85,
+            is_passed=True,
+            assigned_new_level='B1',
+        )
+
+        self.assign_url = '/api/education/instructor/assign-certificate/'
+        self.list_url = '/api/education/student/certificates/'
+
+    def _pdf(self, name='certificate.pdf', content=b'%PDF-1.4 certificate'):
+        return SimpleUploadedFile(name, content, content_type='application/pdf')
+
+    def _payload(self, level='B1', student=None, uploaded_file=None):
+        return {
+            'student_id': (student or self.student).id,
+            'level': level,
+            'certificate_file': uploaded_file or self._pdf(),
+        }
+
+    def test_create_and_replace_certificate_for_same_level(self):
+        self.client.force_authenticate(self.instructor)
+        first = self.client.post(self.assign_url, self._payload(), format='multipart')
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        certificate = StudentCertificate.objects.get(student=self.student, level='B1')
+        old_file_name = certificate.certificate_file.name
+
+        with self.captureOnCommitCallbacks(execute=True):
+            second = self.client.post(
+                self.assign_url,
+                self._payload(uploaded_file=self._pdf('replacement.pdf', b'%PDF-1.7 replacement')),
+                format='multipart',
+            )
+
+        self.assertEqual(second.status_code, status.HTTP_200_OK)
+        self.assertFalse(second.data['created'])
+        self.assertEqual(StudentCertificate.objects.filter(student=self.student, level='B1').count(), 1)
+        certificate.refresh_from_db()
+        self.assertNotEqual(certificate.certificate_file.name, old_file_name)
+        self.assertFalse(certificate.certificate_file.storage.exists(old_file_name))
+
+    def test_rejects_invalid_pdf_and_oversized_file(self):
+        self.client.force_authenticate(self.instructor)
+
+        wrong_extension = self.client.post(
+            self.assign_url,
+            self._payload(uploaded_file=SimpleUploadedFile('certificate.txt', b'%PDF-1.4', content_type='application/pdf')),
+            format='multipart',
+        )
+        invalid_signature = self.client.post(
+            self.assign_url,
+            self._payload(uploaded_file=SimpleUploadedFile('certificate.pdf', b'not-a-pdf', content_type='application/pdf')),
+            format='multipart',
+        )
+        with patch('education.views.MAX_CERTIFICATE_FILE_SIZE', 1):
+            oversized = self.client.post(
+                self.assign_url,
+                self._payload(uploaded_file=self._pdf(content=b'%PDF-1.4')),
+                format='multipart',
+            )
+
+        self.assertEqual(wrong_extension.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(invalid_signature.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(oversized.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(StudentCertificate.objects.exists())
+
+    def test_rejects_unconfirmed_above_level_and_other_department(self):
+        self.client.force_authenticate(self.instructor)
+
+        above_level = self.client.post(self.assign_url, self._payload(level='B2'), format='multipart')
+        other_department = self.client.post(
+            self.assign_url,
+            self._payload(student=self.other_student),
+            format='multipart',
+        )
+
+        unconfirmed = CustomUser.objects.create_user(
+            username='unconfirmed-certificate', password='test', user_type='STUDENT',
+        )
+        unconfirmed.student_profile.language = 'İngilizce'
+        unconfirmed.student_profile.level = 'A2'
+        unconfirmed.student_profile.save(update_fields=['language', 'level'])
+        no_confirmed_level = self.client.post(
+            self.assign_url,
+            self._payload(level='A1', student=unconfirmed),
+            format='multipart',
+        )
+
+        self.assertEqual(above_level.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(other_department.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(no_confirmed_level.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(StudentCertificate.objects.exists())
+
+    def test_student_lists_and_downloads_only_own_certificates(self):
+        older = StudentCertificate.objects.create(
+            student=self.student,
+            instructor=self.instructor,
+            level='A1',
+            certificate_file=self._pdf('a1.pdf'),
+            created_at=timezone.now() - timedelta(days=2),
+        )
+        newer = StudentCertificate.objects.create(
+            student=self.student,
+            instructor=self.instructor,
+            level='B1',
+            certificate_file=self._pdf('b1.pdf'),
+            created_at=timezone.now(),
+        )
+        other = StudentCertificate.objects.create(
+            student=self.other_student,
+            instructor=self.instructor,
+            level='A1',
+            certificate_file=self._pdf('other.pdf'),
+        )
+        self.client.force_authenticate(self.student)
+
+        listing = self.client.get(self.list_url)
+        own_download = self.client.get(f'/api/education/student/certificates/{newer.id}/download/')
+        other_download = self.client.get(f'/api/education/student/certificates/{other.id}/download/')
+
+        self.assertEqual(listing.status_code, status.HTTP_200_OK)
+        self.assertEqual([item['id'] for item in listing.data], [newer.id, older.id])
+        self.assertNotIn('certificate_file', listing.data[0])
+        self.assertIn(f'/{newer.id}/download/', listing.data[0]['download_url'])
+        self.assertEqual(own_download.status_code, status.HTTP_200_OK)
+        self.assertTrue(b''.join(own_download.streaming_content).startswith(b'%PDF-'))
+        self.assertEqual(other_download.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_certificate_endpoint_permissions(self):
+        anonymous_list = self.client.get(self.list_url)
+        anonymous_assign = self.client.post(self.assign_url, self._payload(), format='multipart')
+        self.assertEqual(anonymous_list.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(anonymous_assign.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        self.client.force_authenticate(self.instructor)
+        instructor_list = self.client.get(self.list_url)
+        self.assertEqual(instructor_list.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.client.force_authenticate(self.student)
+        student_assign = self.client.post(self.assign_url, self._payload(), format='multipart')
+        self.assertEqual(student_assign.status_code, status.HTTP_403_FORBIDDEN)

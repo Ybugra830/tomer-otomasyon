@@ -1,5 +1,8 @@
 from django.contrib import admin
-from .models import MaterialCategory, CourseMaterial, StudentNote, InstructorTask, LiveClass
+from .models import (
+    CourseMaterial, InstructorTask, LiveClass, MaterialCategory,
+    StudentCertificate, StudentNote,
+)
 
 @admin.register(MaterialCategory)
 class MaterialCategoryAdmin(admin.ModelAdmin):
@@ -22,6 +25,16 @@ class InstructorTaskAdmin(admin.ModelAdmin):
     list_display = ('instructor', 'student', 'task_type', 'is_completed', 'created_at')
     list_filter = ('is_completed', 'task_type', 'created_at')
     search_fields = ('instructor__username', 'student__username', 'task_type')
+
+
+@admin.register(StudentCertificate)
+class StudentCertificateAdmin(admin.ModelAdmin):
+    list_display = ('student', 'level', 'instructor', 'created_at')
+    list_filter = ('level', 'created_at')
+    search_fields = (
+        'student__username', 'student__first_name', 'student__last_name',
+        'instructor__username', 'instructor__first_name', 'instructor__last_name',
+    )
 
 @admin.register(LiveClass)
 class LiveClassAdmin(admin.ModelAdmin):

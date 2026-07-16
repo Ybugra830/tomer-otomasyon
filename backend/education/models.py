@@ -1,5 +1,18 @@
 from django.db import models
+from django.core.validators import FileExtensionValidator
+from django.utils import timezone
 from accounts.models import CustomUser
+import uuid
+
+
+CEFR_LEVEL_CHOICES = [
+    ('A1', 'A1'), ('A2', 'A2'), ('B1', 'B1'),
+    ('B2', 'B2'), ('C1', 'C1'), ('C2', 'C2'),
+]
+
+
+def certificate_upload_path(instance, _filename):
+    return f'certificates/{instance.student_id}/{uuid.uuid4().hex}.pdf'
 
 class MaterialCategory(models.Model): # Gramer, Dinleme, Okuma vb.
     name = models.CharField(max_length=100)
@@ -38,6 +51,39 @@ class InstructorTask(models.Model):
     supplementary_file = models.FileField(upload_to='materials/extras/', null=True, blank=True)
     is_completed = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class StudentCertificate(models.Model):
+    student = models.ForeignKey(
+        CustomUser,
+        on_delete=models.PROTECT,
+        related_name='certificates',
+        limit_choices_to={'user_type': 'STUDENT'},
+    )
+    instructor = models.ForeignKey(
+        CustomUser,
+        on_delete=models.PROTECT,
+        related_name='certificates_issued',
+        limit_choices_to={'user_type': 'INSTRUCTOR'},
+    )
+    level = models.CharField(max_length=10, choices=CEFR_LEVEL_CHOICES)
+    certificate_file = models.FileField(
+        upload_to=certificate_upload_path,
+        validators=[FileExtensionValidator(['pdf'])],
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['student', 'level'],
+                name='unique_student_certificate_level',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.student} - {self.level} Sertifikası'
 
 
 class LiveClass(models.Model):

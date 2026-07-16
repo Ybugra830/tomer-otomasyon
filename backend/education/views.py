@@ -4,7 +4,14 @@ from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.parsers import JSONParser, MultiPartParser, FormParser
 from pathlib import Path
-from .models import CourseMaterial, StudentNote, MaterialCategory, InstructorTask, LiveClass
+from django.db import transaction
+from django.http import FileResponse
+from django.urls import reverse
+from django.utils import timezone
+from .models import (
+    CEFR_LEVEL_CHOICES, CourseMaterial, InstructorTask, LiveClass,
+    MaterialCategory, StudentCertificate, StudentNote,
+)
 from accounts.models import StudentProfile, CustomUser
 from accounts.language_utils import (
     canonicalize_language,
@@ -14,6 +21,7 @@ from accounts.language_utils import (
     get_language_display,
     get_student_language,
 )
+from exams.level_rules import get_student_level_status
 
 
 # ==============================================================================
@@ -42,6 +50,8 @@ TASK_FILE_KINDS = {
     '.gif': 'image',
     '.webp': 'image',
 }
+MAX_CERTIFICATE_FILE_SIZE = 10 * 1024 * 1024
+CEFR_LEVEL_ORDER = [value for value, _label in CEFR_LEVEL_CHOICES]
 
 
 def _normalize_language(raw_value):
@@ -81,6 +91,23 @@ def _validate_task_file(uploaded_file):
             'Desteklenmeyen dosya türü. PDF, ses, video, Word belgesi '
             'veya görsel yükleyebilirsiniz.'
         )
+    return None
+
+
+def _validate_certificate_file(uploaded_file):
+    if not uploaded_file:
+        return 'Sertifika PDF dosyası zorunludur.'
+    if uploaded_file.size > MAX_CERTIFICATE_FILE_SIZE:
+        return 'Sertifika dosyası en fazla 10 MB olabilir.'
+    if Path(uploaded_file.name or '').suffix.lower() != '.pdf':
+        return 'Sertifika yalnızca PDF formatında yüklenebilir.'
+    if (uploaded_file.content_type or '').lower() not in ('application/pdf', 'application/octet-stream'):
+        return 'Geçersiz PDF içerik türü.'
+
+    signature = uploaded_file.read(5)
+    uploaded_file.seek(0)
+    if signature != b'%PDF-':
+        return 'Yüklenen dosya geçerli bir PDF değil.'
     return None
 
 
@@ -485,8 +512,156 @@ class StudentMyTasksView(APIView):
             )
 
 
+# ============================================================================
+# 7) SERTİFİKA YÖNETİMİ
+# ============================================================================
+class InstructorAssignCertificateView(APIView):
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request):
+        user = request.user
+        if str(getattr(user, 'user_type', '')).strip().upper() != 'INSTRUCTOR':
+            return Response(
+                {'error': 'Yalnızca eğitmenler sertifika yükleyebilir.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        student_id = request.data.get('student_id')
+        level = str(request.data.get('level') or '').strip().upper()
+        uploaded_file = request.FILES.get('certificate_file')
+
+        if not student_id:
+            return Response({'error': 'Öğrenci seçimi zorunludur.'}, status=status.HTTP_400_BAD_REQUEST)
+        if level not in CEFR_LEVEL_ORDER:
+            return Response({'error': 'Geçerli bir sertifika seviyesi seçin.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        file_error = _validate_certificate_file(uploaded_file)
+        if file_error:
+            return Response({'error': file_error}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            student = CustomUser.objects.select_related('student_profile').get(
+                id=student_id,
+                user_type__iexact='STUDENT',
+            )
+        except CustomUser.DoesNotExist:
+            return Response({'error': 'Öğrenci bulunamadı.'}, status=status.HTTP_404_NOT_FOUND)
+
+        instructor_language = _get_instructor_language(user)
+        student_language = _get_student_language(student)
+        if not instructor_language or instructor_language != student_language:
+            return Response(
+                {'error': 'Yalnızca kendi branşınızdaki öğrencilere sertifika atayabilirsiniz.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        level_status = get_student_level_status(student.student_profile)
+        confirmed_level = level_status['confirmed_level']
+        if not confirmed_level:
+            return Response(
+                {'error': 'Öğrencinin kesinleşmiş seviyesi bulunmuyor.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if CEFR_LEVEL_ORDER.index(level) > CEFR_LEVEL_ORDER.index(confirmed_level):
+            return Response(
+                {'error': f'{confirmed_level} seviyesinin üzerinde sertifika atanamaz.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        old_file_name = None
+        with transaction.atomic():
+            certificate = (
+                StudentCertificate.objects.select_for_update()
+                .filter(student=student, level=level)
+                .first()
+            )
+            created = certificate is None
+            if created:
+                certificate = StudentCertificate(
+                    student=student,
+                    instructor=user,
+                    level=level,
+                )
+            else:
+                old_file_name = certificate.certificate_file.name
+                certificate.instructor = user
+                certificate.created_at = timezone.now()
+
+            certificate.certificate_file = uploaded_file
+            certificate.full_clean()
+            certificate.save()
+
+            if old_file_name and old_file_name != certificate.certificate_file.name:
+                storage = certificate.certificate_file.storage
+                transaction.on_commit(
+                    lambda name=old_file_name, file_storage=storage: file_storage.delete(name)
+                )
+
+        return Response(
+            {
+                'id': certificate.id,
+                'level': certificate.level,
+                'created': created,
+                'message': 'Sertifika başarıyla yüklendi.' if created else 'Sertifika başarıyla güncellendi.',
+            },
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
+
+class StudentCertificateListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        if str(getattr(user, 'user_type', '')).strip().upper() != 'STUDENT':
+            return Response({'error': 'Yetkiniz yok.'}, status=status.HTTP_403_FORBIDDEN)
+
+        certificates = StudentCertificate.objects.filter(student=user).select_related('instructor')
+        data = [
+            {
+                'id': certificate.id,
+                'level': certificate.level,
+                'created_at': certificate.created_at.isoformat(),
+                'instructor_name': (
+                    f'{certificate.instructor.first_name} {certificate.instructor.last_name}'.strip()
+                    or certificate.instructor.username
+                ),
+                'download_url': request.build_absolute_uri(
+                    reverse('student-certificate-download', kwargs={'certificate_id': certificate.id})
+                ),
+            }
+            for certificate in certificates
+        ]
+        return Response(data, status=status.HTTP_200_OK)
+
+
+class StudentCertificateDownloadView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, certificate_id):
+        user = request.user
+        if str(getattr(user, 'user_type', '')).strip().upper() != 'STUDENT':
+            return Response({'error': 'Yetkiniz yok.'}, status=status.HTTP_403_FORBIDDEN)
+
+        try:
+            certificate = StudentCertificate.objects.get(id=certificate_id, student=user)
+        except StudentCertificate.DoesNotExist:
+            return Response({'error': 'Sertifika bulunamadı.'}, status=status.HTTP_404_NOT_FOUND)
+
+        if not certificate.certificate_file:
+            return Response({'error': 'Sertifika dosyası bulunamadı.'}, status=status.HTTP_404_NOT_FOUND)
+
+        return FileResponse(
+            certificate.certificate_file.open('rb'),
+            as_attachment=True,
+            filename=f'TOMER_{certificate.level}_Sertifika.pdf',
+            content_type='application/pdf',
+        )
+
+
 # ==============================================================================
-# 7) CANLI DERS - EĞİTMEN (GET / POST / PATCH)
+# 8) CANLI DERS - EĞİTMEN (GET / POST / PATCH)
 # ==============================================================================
 class InstructorLiveClassView(APIView):
     permission_classes = [IsAuthenticated]
