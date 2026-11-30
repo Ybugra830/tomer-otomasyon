@@ -57,6 +57,7 @@ const AppRoutes = () => {
           <Routes>
             {/* Kamuya Açık Rotalar */}
             <Route path="/" element={<RegistrationPage />} />
+            <Route path="/register" element={<RegistrationPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/admin-login" element={<AdminLogin />} />
 

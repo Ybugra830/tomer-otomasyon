@@ -47,8 +47,12 @@ const AdaptiveExam = () => {
   const [examResult, setExamResult] = useState(null);
   const [showConfetti, setShowConfetti] = useState(false);
 
-  // Fetch first question automatically on mount
+  const hasStartedRef = useRef(false);
+
+  // Fetch first question automatically on mount (StrictMode çift çağrı korumalı)
   useEffect(() => {
+    if (hasStartedRef.current) return;
+    hasStartedRef.current = true;
     handleStartExam();
   }, []);
 
@@ -99,7 +103,11 @@ const AdaptiveExam = () => {
       if (data.total_questions) setTotalQuestions(data.total_questions);
       setExamState('active');
     } catch (err) {
-      setError(err.response?.data?.error || 'Sınav başlatılırken bir hata oluştu.');
+      setError(
+        err.response?.data?.error ||
+        err.response?.data?.detail ||
+        'Sınav başlatılırken bir hata oluştu.'
+      );
       setExamState('error');
     } finally {
       setIsLoading(false);
@@ -128,7 +136,11 @@ const AdaptiveExam = () => {
         }, 300);
       }
     } catch (err) {
-      setError(err.response?.data?.error || 'Cevap gönderilirken bir hata oluştu.');
+      setError(
+        err.response?.data?.error ||
+        err.response?.data?.detail ||
+        'Cevap gönderilirken bir hata oluştu.'
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -159,7 +171,7 @@ const AdaptiveExam = () => {
 
     // 5 saniye sonra UZEM paneline yönlendir
     setTimeout(() => {
-      navigate('/aktif-sinavlarim');
+      navigate('/ogrenci-panel');
     }, 6000);
   };
 
@@ -186,7 +198,7 @@ const AdaptiveExam = () => {
           <h2 className="text-2xl font-bold text-slate-800 mb-2">Sınav Başlatılamadı</h2>
           <p className="text-slate-600 mb-6">{error}</p>
           <button
-            onClick={() => navigate('/aktif-sinavlarim')}
+            onClick={() => navigate('/ogrenci-panel')}
             className="px-6 py-3 bg-slate-800 hover:bg-slate-900 text-white rounded-xl font-bold transition-all"
           >
             Aktif Sınavlarıma Dön
@@ -439,7 +451,7 @@ const AdaptiveExam = () => {
 
                 {/* Manual Navigate */}
                 <button
-                  onClick={() => navigate('/aktif-sinavlarim')}
+                  onClick={() => navigate('/ogrenci-panel')}
                   className="w-full py-4 bg-gradient-to-r from-slate-800 to-slate-900 hover:from-slate-900 hover:to-black text-white rounded-xl font-bold text-lg transition-all shadow-lg active:scale-[0.99]"
                 >
                   Panele Dön

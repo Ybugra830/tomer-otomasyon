@@ -1,8 +1,78 @@
+import os
+
 from rest_framework import serializers
 
 from accounts.language_utils import get_language_display
 from accounts.models import CustomUser, InstructorProfile, StudentProfile
 from accounts.selectors import APPROVAL_STATUS_LABELS, resolve_student_approval_status
+
+
+ALLOWED_IDENTITY_DOCUMENT_EXTENSIONS = {'.pdf', '.jpg', '.jpeg', '.png'}
+MAX_IDENTITY_DOCUMENT_SIZE = 5 * 1024 * 1024  # 5 MB
+
+
+class StudentRegisterSerializer(serializers.Serializer):
+    identityNo = serializers.CharField(max_length=150)
+    firstName = serializers.CharField(max_length=150)
+    lastName = serializers.CharField(max_length=150)
+    password = serializers.CharField(write_only=True, min_length=6, max_length=128)
+    email = serializers.EmailField(required=False, allow_blank=True, default='')
+    phone = serializers.CharField(max_length=30, required=False, allow_blank=True, default='')
+    language = serializers.CharField(max_length=50, required=False, allow_blank=True, default='Türkçe')
+    level = serializers.CharField(max_length=10, required=False, allow_blank=True, default='A1')
+    identify_document = serializers.FileField(required=False, allow_null=True)
+
+    def validate_identityNo(self, value):
+        cleaned = str(value or '').strip()
+        if not cleaned:
+            raise serializers.ValidationError('TC/Pasaport No alanı zorunludur.')
+        return cleaned
+
+    def validate_firstName(self, value):
+        cleaned = str(value or '').strip()
+        if not cleaned:
+            raise serializers.ValidationError('Ad alanı zorunludur.')
+        return cleaned
+
+    def validate_lastName(self, value):
+        cleaned = str(value or '').strip()
+        if not cleaned:
+            raise serializers.ValidationError('Soyad alanı zorunludur.')
+        return cleaned
+
+    def validate_password(self, value):
+        cleaned = str(value or '').strip()
+        if not cleaned:
+            raise serializers.ValidationError('Şifre alanı zorunludur.')
+        return cleaned
+
+    def validate_email(self, value):
+        return str(value or '').strip()
+
+    def validate_phone(self, value):
+        return str(value or '').strip()
+
+    def validate_language(self, value):
+        cleaned = str(value or '').strip()
+        return cleaned or 'Türkçe'
+
+    def validate_level(self, value):
+        cleaned = str(value or '').strip()
+        return cleaned or 'A1'
+
+    def validate_identify_document(self, value):
+        if value is None:
+            return None
+        ext = os.path.splitext(getattr(value, 'name', '') or '')[1].lower()
+        if ext not in ALLOWED_IDENTITY_DOCUMENT_EXTENSIONS:
+            raise serializers.ValidationError(
+                'Yalnızca PDF, JPG, JPEG ve PNG uzantılı kimlik belgeleri yüklenebilir.'
+            )
+        if getattr(value, 'size', 0) > MAX_IDENTITY_DOCUMENT_SIZE:
+            raise serializers.ValidationError(
+                'Kimlik belgesi boyutu en fazla 5 MB olabilir.'
+            )
+        return value
 
 
 class StudentProfileSerializer(serializers.ModelSerializer):

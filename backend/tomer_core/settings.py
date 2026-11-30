@@ -95,6 +95,13 @@ WSGI_APPLICATION = 'tomer_core.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.0/ref/settings/#databases
 
+_db_options = {
+    'connect_timeout': int(os.getenv('DB_CONNECT_TIMEOUT', '10')),
+}
+_db_sslmode = os.getenv('DB_SSLMODE', '').strip()
+if _db_sslmode:
+    _db_options['sslmode'] = _db_sslmode
+
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.postgresql',
@@ -103,6 +110,9 @@ DATABASES = {
         'PASSWORD': os.getenv('DB_PASSWORD', ''),
         'HOST': os.getenv('DB_HOST', 'localhost'),
         'PORT': os.getenv('DB_PORT', '5432'),
+        'CONN_MAX_AGE': int(os.getenv('DB_CONN_MAX_AGE', '60')),
+        'CONN_HEALTH_CHECKS': True,
+        'OPTIONS': _db_options,
     }
 }
 

@@ -458,3 +458,232 @@ class AdminLoginAndSessionRestoreTests(TestCase):
         self.assertFalse(resp.data['is_superuser'])
         self.assertEqual(resp.data['department'], 'ingilizce')
         self.assertEqual(resp.data['user']['department'], 'ingilizce')
+
+
+class StudentAuthRegistrationAndDashboardRegressionTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.admin = CustomUser.objects.create_user(
+            username='reg-admin',
+            password='AdminPassword123!',
+            user_type='ADMIN',
+            is_staff=True,
+            is_superuser=True,
+        )
+
+    def test_bug02_rejected_and_pending_students_blocked_from_student_login(self):
+        student = CustomUser.objects.create_user(
+            username='99988877766',
+            password='StudentPassword123!',
+            user_type='STUDENT',
+            is_active=False,
+        )
+        student.student_profile.approval_status = 'BEKLIYOR'
+        student.student_profile.is_approved = False
+        student.student_profile.save(update_fields=['approval_status', 'is_approved'])
+
+        # Pending (is_active=False) -> 403
+        pending_resp = self.client.post(
+            '/api/accounts/login/student/',
+            {'tc_pasaport_no': '99988877766', 'password': 'StudentPassword123!'},
+            format='json',
+        )
+        self.assertEqual(pending_resp.status_code, 403)
+
+        # Rejected (REDDEDILDI, is_active=False) -> 403
+        student.student_profile.approval_status = 'REDDEDILDI'
+        student.student_profile.save(update_fields=['approval_status'])
+        rejected_resp = self.client.post(
+            '/api/accounts/login/student/',
+            {'tc_pasaport_no': '99988877766', 'password': 'StudentPassword123!'},
+            format='json',
+        )
+        self.assertEqual(rejected_resp.status_code, 403)
+
+        # Approved (ONAYLANDI, is_active=True) -> 200
+        student.is_active = True
+        student.save(update_fields=['is_active'])
+        student.student_profile.approval_status = 'ONAYLANDI'
+        student.student_profile.is_approved = True
+        student.student_profile.save(update_fields=['approval_status', 'is_approved'])
+        ok_resp = self.client.post(
+            '/api/accounts/login/student/',
+            {'tc_pasaport_no': '99988877766', 'password': 'StudentPassword123!'},
+            format='json',
+        )
+        self.assertEqual(ok_resp.status_code, 200)
+        self.assertIn('access', ok_resp.data)
+
+    def test_bug03_and_bug06_student_register_validation_pending_status_and_g1_log(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from analytics.models import ExperimentEventLog
+
+        # Invalid email -> 400
+        bad_email = self.client.post(
+            '/api/accounts/register/student/',
+            {
+                'firstName': 'Ali',
+                'lastName': 'Veli',
+                'identityNo': '11122233344',
+                'email': 'abc@',
+                'password': 'StrongPassword123!',
+            },
+            format='json',
+        )
+        self.assertEqual(bad_email.status_code, 400)
+
+        # Disallowed file extension (.exe) -> 400
+        exe_file = SimpleUploadedFile('malware.exe', b'MZfake', content_type='application/octet-stream')
+        bad_ext = self.client.post(
+            '/api/accounts/register/student/',
+            {
+                'firstName': 'Ali',
+                'lastName': 'Veli',
+                'identityNo': '11122233345',
+                'email': 'ali@example.com',
+                'password': 'StrongPassword123!',
+                'identify_document': exe_file,
+            },
+            format='multipart',
+        )
+        self.assertEqual(bad_ext.status_code, 400)
+
+        # Oversized file (>5 MB) -> 400
+        big_pdf = SimpleUploadedFile('big.pdf', b'%PDF-1.4\n' + b'0' * (6 * 1024 * 1024), content_type='application/pdf')
+        bad_size = self.client.post(
+            '/api/accounts/register/student/',
+            {
+                'firstName': 'Ali',
+                'lastName': 'Veli',
+                'identityNo': '11122233346',
+                'email': 'ali2@example.com',
+                'password': 'StrongPassword123!',
+                'identify_document': big_pdf,
+            },
+            format='multipart',
+        )
+        self.assertEqual(bad_size.status_code, 400)
+
+        # Valid registration with PDF -> 201, BEKLIYOR, is_active=False, G1 event logged
+        valid_pdf = SimpleUploadedFile('kimlik.pdf', b'%PDF-1.4\n%%EOF', content_type='application/pdf')
+        ok_resp = self.client.post(
+            '/api/accounts/register/student/',
+            {
+                'firstName': 'Ayse',
+                'lastName': 'Yilmaz',
+                'identityNo': '11122233347',
+                'email': 'ayse@example.com',
+                'password': 'StrongPassword123!',
+                'language': 'İngilizce',
+                'level': 'A1',
+                'identify_document': valid_pdf,
+            },
+            format='multipart',
+        )
+        self.assertEqual(ok_resp.status_code, 201)
+        self.assertEqual(ok_resp.data['approval_status'], 'BEKLIYOR')
+
+        created_user = CustomUser.objects.select_related('student_profile').get(username='11122233347')
+        self.assertFalse(created_user.is_active)
+        self.assertFalse(created_user.student_profile.is_approved)
+        self.assertEqual(created_user.student_profile.approval_status, 'BEKLIYOR')
+        self.assertTrue(
+            ExperimentEventLog.objects.filter(
+                task_code='G1',
+                action_type='STUDENT_REGISTER',
+                actor=created_user,
+                is_success=True,
+            ).exists()
+        )
+
+    def test_bug05_dashboard_stats_exclude_orphan_users_without_profiles(self):
+        # Create normal student & instructor (signals create profiles)
+        student = CustomUser.objects.create_user(
+            username='valid-stu-01',
+            password='Password123!',
+            user_type='STUDENT',
+        )
+        student.student_profile.approval_status = 'ONAYLANDI'
+        student.student_profile.save(update_fields=['approval_status'])
+
+        orphan_student = CustomUser.objects.create_user(
+            username='orphan-stu-01',
+            password='Password123!',
+            user_type='STUDENT',
+        )
+        orphan_student.student_profile.delete()
+
+        instructor = CustomUser.objects.create_user(
+            username='valid-inst-01',
+            password='Password123!',
+            user_type='INSTRUCTOR',
+            email='valid.inst@example.com',
+        )
+        instructor.instructor_profile.department = 'turkce'
+        instructor.instructor_profile.sicil_no = 'SCL-VALID-01'
+        instructor.instructor_profile.save(update_fields=['department', 'sicil_no'])
+
+        orphan_instructor = CustomUser.objects.create_user(
+            username='orphan-inst-01',
+            password='Password123!',
+            user_type='INSTRUCTOR',
+            email='orphan.inst@example.com',
+        )
+        orphan_instructor.instructor_profile.delete()
+
+        self.client.force_authenticate(self.admin)
+        stats = self.client.get('/api/admin/dashboard-stats/').data
+        inst_list = self.client.get('/api/accounts/instructor/list/').data
+
+        self.assertEqual(
+            stats['total_students'],
+            stats['pending_approvals'] + stats['approved_students'] + stats['rejected_students'],
+        )
+        self.assertEqual(stats['total_students'], 1)
+        self.assertEqual(stats['active_instructors'], inst_list['count'])
+        self.assertEqual(stats['active_instructors'], 1)
+
+    def test_token_refresh_handles_deleted_user_and_blacklisted_token_with_401(self):
+        from datetime import timedelta
+        from django.conf import settings as django_settings
+        from rest_framework_simplejwt.tokens import RefreshToken
+
+        # PostgreSQL bağlantı dayanıklılığı ayarları doğrulanır
+        default_db = django_settings.DATABASES['default']
+        self.assertTrue(default_db.get('CONN_HEALTH_CHECKS'))
+        self.assertGreater(default_db.get('OPTIONS', {}).get('connect_timeout', 0), 0)
+
+        temp_user = CustomUser.objects.create_user(
+            username='refresh-test-user',
+            password='Password123!',
+            user_type='STUDENT',
+            is_active=True,
+        )
+        rt = RefreshToken.for_user(temp_user)
+        rt_str = str(rt)
+
+        # 1. Geçerli refresh -> 200 ve yeni token çifti
+        ok_resp = self.client.post('/api/token/refresh/', {'refresh': rt_str}, format='json')
+        self.assertEqual(ok_resp.status_code, 200)
+        self.assertIn('access', ok_resp.data)
+        self.assertIn('refresh', ok_resp.data)
+
+        # 2. Rotasyon sonrası kara listeli eski refresh -> 401
+        bl_resp = self.client.post('/api/token/refresh/', {'refresh': rt_str}, format='json')
+        self.assertEqual(bl_resp.status_code, 401)
+        self.assertEqual(bl_resp.data.get('code'), 'token_not_valid')
+
+        # 3. Süresi dolmuş refresh -> 401
+        rt_exp = RefreshToken.for_user(temp_user)
+        rt_exp.set_exp(lifetime=timedelta(seconds=-10))
+        exp_resp = self.client.post('/api/token/refresh/', {'refresh': str(rt_exp)}, format='json')
+        self.assertEqual(exp_resp.status_code, 401)
+
+        # 4. Silinmiş kullanıcıya ait refresh -> 500 değil temiz 401
+        rt_deleted = RefreshToken.for_user(temp_user)
+        rt_deleted_str = str(rt_deleted)
+        temp_user.delete()
+        del_resp = self.client.post('/api/token/refresh/', {'refresh': rt_deleted_str}, format='json')
+        self.assertEqual(del_resp.status_code, 401)
+        self.assertEqual(del_resp.data.get('code'), 'token_not_valid')

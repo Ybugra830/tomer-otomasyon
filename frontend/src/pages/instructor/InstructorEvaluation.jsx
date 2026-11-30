@@ -6,6 +6,7 @@ const InstructorEvaluation = () => {
   const [pendingTasks, setPendingTasks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState({}); // Her answer_id için loading durumu
+  const [scores, setScores] = useState({}); // Her answer_id için sayısal puan
 
   // Bekleyen yazma sınavlarını backend'den çekiyoruz
   const fetchPendingWritings = async () => {
@@ -24,20 +25,32 @@ const InstructorEvaluation = () => {
     fetchPendingWritings();
   }, []);
 
-  // TRUE/FALSE değerlendirme tetikleyicisi
-  const handleEvaluate = async (answerId, isSuccessful) => {
+  // Sayısal puan veya TRUE/FALSE değerlendirme tetikleyicisi
+  const handleEvaluate = async (answerId, isSuccessful, customScore = null) => {
     setSubmitting(prev => ({ ...prev, [answerId]: true }));
 
     try {
-      const response = await api.post('exams/instructor/submit-grade/', {
+      const payload = {
         answer_id: answerId,
-        is_writing_successful: isSuccessful
-      });
+        is_writing_successful: isSuccessful,
+      };
+      if (customScore !== null && customScore !== '') {
+        const numeric = Number(customScore);
+        if (!Number.isFinite(numeric) || numeric < 0 || numeric > 100) {
+          alert('Lütfen 0 ile 100 arasında geçerli bir puan girin.');
+          setSubmitting(prev => ({ ...prev, [answerId]: false }));
+          return;
+        }
+        payload.score = numeric;
+      }
+
+      const response = await api.post('exams/instructor/submit-grade/', payload);
 
       const data = response.data;
       alert(
         `✅ Değerlendirme Kaydedildi!\n\n` +
-        `Karar: ${isSuccessful ? 'Başarılı' : 'Başarısız'}\n` +
+        `Puan: ${data.score ?? data.success_rate}\n` +
+        `Karar: ${data.is_writing_successful ? 'Başarılı' : 'Başarısız'}\n` +
         `Başarı Oranı: %${data.success_rate}\n` +
         `Sonuç: ${data.decision} → ${data.assigned_level}`
       );
@@ -47,7 +60,7 @@ const InstructorEvaluation = () => {
 
     } catch (error) {
       console.error("Değerlendirme gönderilirken hata oluştu:", error);
-      alert("Değerlendirme kaydedilirken bir sunucu hatası meydana geldi.");
+      alert(error.response?.data?.error || "Değerlendirme kaydedilirken bir sunucu hatası meydana geldi.");
     } finally {
       setSubmitting(prev => ({ ...prev, [answerId]: false }));
     }
@@ -104,21 +117,33 @@ const InstructorEvaluation = () => {
                     </div>
                   </div>
 
-                  {/* Sağ Taraf: Başarılı / Başarısız Butonları */}
+                  {/* Sağ Taraf: Sayısal Puan & Başarılı / Başarısız Butonları */}
                   <div className="p-6 bg-slate-50/50 md:w-1/4 flex flex-col justify-center items-center gap-3 border-t md:border-t-0 md:border-l border-slate-200">
                     <span className="text-xs font-bold text-slate-600 uppercase tracking-wider mb-1">
                       Değerlendirme
                     </span>
+                    <div className="w-full">
+                      <label className="block text-xs font-semibold text-slate-500 mb-1">Puan (0-100)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="1"
+                        value={scores[task.answer_id] ?? '85'}
+                        onChange={(e) => setScores(prev => ({ ...prev, [task.answer_id]: e.target.value }))}
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-800 focus:border-indigo-500 focus:outline-none"
+                      />
+                    </div>
                     <button
                       disabled={submitting[task.answer_id]}
-                      onClick={() => handleEvaluate(task.answer_id, true)}
+                      onClick={() => handleEvaluate(task.answer_id, true, scores[task.answer_id] ?? '85')}
                       className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-3 px-4 rounded-xl text-sm transition shadow-sm hover:shadow disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {submitting[task.answer_id] ? 'İşleniyor...' : '✓ Başarılı (Geçer)'}
                     </button>
                     <button
                       disabled={submitting[task.answer_id]}
-                      onClick={() => handleEvaluate(task.answer_id, false)}
+                      onClick={() => handleEvaluate(task.answer_id, false, 0)}
                       className="w-full bg-slate-300 hover:bg-red-500 hover:text-white text-slate-700 font-semibold py-3 px-4 rounded-xl text-sm transition shadow-sm hover:shadow disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {submitting[task.answer_id] ? 'İşleniyor...' : '✗ Başarısız (Kalır)'}

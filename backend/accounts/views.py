@@ -14,17 +14,20 @@ from accounts.selectors import (
     authenticated_user_profile_data_get,
     instructor_get_by_id,
     instructor_list_queryset,
+    resolve_student_approval_status,
 )
 from accounts.serializers import (
     InstructorCreateSerializer,
     InstructorListSerializer,
     InstructorUpdateSerializer,
+    StudentRegisterSerializer,
 )
 from accounts.services import (
     AccountServiceError,
     instructor_create,
     instructor_delete,
     instructor_update,
+    student_register,
     user_force_password_change,
 )
 from tomer_core.pagination import AdminStandardPagination
@@ -60,14 +63,31 @@ class StudentLoginView(APIView):
     throttle_scope = 'auth'
 
     def post(self, request):
-        tc_pasaport_no = request.data.get('tc_pasaport_no')
-        password = request.data.get('password')
+        tc_pasaport_no = (request.data.get('tc_pasaport_no') or '').strip()
+        password = request.data.get('password') or ''
 
-        # ModelBackend varsayılan olarak is_active=False olanları reddeder.
-        # Bu yüzden manuel kontrol yapıyoruz.
-        user = CustomUser.objects.filter(username=tc_pasaport_no).first()
+        user = (
+            CustomUser.objects.select_related('student_profile')
+            .filter(username=tc_pasaport_no)
+            .first()
+        )
 
         if user and user.check_password(password) and user.user_type == 'STUDENT':
+            profile = getattr(user, 'student_profile', None)
+            approval_status = resolve_student_approval_status(user, profile)
+
+            if approval_status == 'REDDEDILDI':
+                return Response({
+                    'detail': 'Başvurunuz reddedildiği için sisteme giriş yapamazsınız.',
+                    'error': 'Başvurunuz reddedildiği için sisteme giriş yapamazsınız.',
+                }, status=status.HTTP_403_FORBIDDEN)
+
+            if not user.is_active:
+                return Response({
+                    'detail': 'Hesabınız henüz aktif değildir. Yönetici onayını bekleyiniz.',
+                    'error': 'Hesabınız henüz aktif değildir. Yönetici onayını bekleyiniz.',
+                }, status=status.HTTP_403_FORBIDDEN)
+
             # Şimdilik eski kullanıcıları etkilememesi için sabit False dönüyoruz
             is_profile_complete = False
 
@@ -96,68 +116,58 @@ class StudentRegisterView(APIView):
     parser_classes = [JSONParser, MultiPartParser, FormParser]
 
     def post(self, request):
-        data = request.data
-
-        # --- Gerekli alan kontrolleri ---
-        identity_no = data.get('identityNo', '').strip()
-        first_name = data.get('firstName', '').strip()
-        last_name = data.get('lastName', '').strip()
-        email = data.get('email', '').strip()
-
-        password = data.get('password', '').strip()
-        phone = data.get('phone', '').strip()
-
-        if not identity_no or not first_name or not last_name or not password:
-            return Response({
-                'detail': 'TC/Pasaport No, Ad, Soyad ve Şifre alanları zorunludur.',
-                'error': 'TC/Pasaport No, Ad, Soyad ve Şifre alanları zorunludur.',
-            }, status=status.HTTP_400_BAD_REQUEST)
-
-        # --- Adım A: CustomUser Oluşturma ---
-        try:
-            user = CustomUser(
-                username=identity_no,
-                first_name=first_name,
-                last_name=last_name,
-                email=email,
-                user_type='STUDENT',
-                is_active=True,  # Anında aktif
+        serializer = StudentRegisterSerializer(data=request.data)
+        if not serializer.is_valid():
+            first_error = 'Kayıt bilgilerinizi kontrol ediniz.'
+            for field_errors in serializer.errors.values():
+                if isinstance(field_errors, list) and field_errors:
+                    first_error = str(field_errors[0])
+                    break
+            return Response(
+                {
+                    'detail': first_error,
+                    'error': first_error,
+                    'errors': serializer.errors,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
             )
-            user.set_password(password)
-            user.save()
-        except IntegrityError:
-            return Response({
-                'detail': 'Bu kimlik numarası ile daha önce kayıt oluşturulmuş.',
-                'error': 'Bu kimlik numarası ile daha önce kayıt oluşturulmuş.',
-            }, status=status.HTTP_400_BAD_REQUEST)
 
+        validated = serializer.validated_data
         try:
-            profile, _created = StudentProfile.objects.get_or_create(user=user)
-            profile.language = data.get('language', 'Türkçe')
-            profile.level = data.get('level', 'A1')
-            profile.identity_no = identity_no
-            profile.phone = phone
-            profile.email_address = email
-            profile.is_approved = True  # Otomatik onaylandı
-            profile.approval_status = 'ONAYLANDI'
-
-            if request.FILES.get('identify_document'):
-                profile.identity_document = request.FILES['identify_document']
-
-            profile.save()
+            _user, profile = student_register(
+                identity_no=validated['identityNo'],
+                first_name=validated['firstName'],
+                last_name=validated['lastName'],
+                password=validated['password'],
+                email=validated.get('email', ''),
+                phone=validated.get('phone', ''),
+                language=validated.get('language', 'Türkçe'),
+                level=validated.get('level', 'A1'),
+                identity_document=validated.get('identify_document'),
+            )
+        except AccountServiceError as exc:
+            return Response(
+                {'detail': str(exc), 'error': str(exc)},
+                status=exc.status_code,
+            )
         except Exception:
-            # Profil oluşturulamazsa kullanıcıyı da sil (tutarlılık için)
-            logger.exception('Öğrenci profili oluşturulurken beklenmeyen hata oluştu.')
-            user.delete()
-            return Response({
-                'detail': 'Profil oluşturulurken bir hata oluştu.',
-                'error': 'Profil oluşturulurken bir hata oluştu.',
-            }, status=status.HTTP_400_BAD_REQUEST)
+            logger.exception('Öğrenci kaydı oluşturulurken beklenmeyen hata oluştu.')
+            return Response(
+                {
+                    'detail': 'Profil oluşturulurken bir hata oluştu.',
+                    'error': 'Profil oluşturulurken bir hata oluştu.',
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
-        return Response({
-            'detail': 'Kaydınız başarıyla tamamlandı. Sisteme giriş yapabilirsiniz.',
-            'message': 'Kaydınız başarıyla tamamlandı. Sisteme giriş yapabilirsiniz.',
-        }, status=status.HTTP_201_CREATED)
+        return Response(
+            {
+                'detail': 'Kaydınız başarıyla alındı. Yönetici onayından sonra sisteme giriş yapabilirsiniz.',
+                'message': 'Kaydınız başarıyla alındı. Yönetici onayından sonra sisteme giriş yapabilirsiniz.',
+                'approval_status': profile.approval_status,
+            },
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class StudentProfileUpdateView(APIView):

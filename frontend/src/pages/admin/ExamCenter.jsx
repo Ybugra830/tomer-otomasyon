@@ -793,7 +793,7 @@ const ExamCenter = () => {
   return (
     <div className="flex min-h-[85vh] bg-slate-50 w-full relative z-10">
       {isAdminUser(authPayload) ? <AdminSidebar /> : <InstructorSidebar />}
-      <main className="flex-1 p-8 lg:p-12 overflow-y-auto w-full relative">
+      <main className="flex-1 min-w-0 p-8 lg:p-12 overflow-y-auto w-full relative">
         {toastMessage && (
           <div className="absolute top-8 right-8 z-50 animate-in slide-in-from-top-4 fade-in duration-300">
             <div className="bg-emerald-600 text-white px-6 py-4 rounded-xl shadow-xl flex items-center gap-3 font-bold">

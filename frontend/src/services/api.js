@@ -68,7 +68,9 @@ const isJwtToken = (token) => {
   return Boolean(decodeJwtPayload(token));
 };
 
-const hasDefinitiveExpiredTokenResponse = (data) => {
+const API_TIMEOUT_MS = 15000;
+
+const hasDefinitiveInvalidTokenResponse = (data) => {
   const messages = Array.isArray(data?.messages) ? data.messages : [];
   const searchable = [
     data?.code,
@@ -83,7 +85,10 @@ const hasDefinitiveExpiredTokenResponse = (data) => {
   return (
     /\btoken(?:\s+is)?\s+expired\b/.test(searchable) ||
     /\bexpired\s+token\b/.test(searchable) ||
-    searchable.includes('token_expired')
+    searchable.includes('token_expired') ||
+    searchable.includes('token_not_valid') ||
+    searchable.includes('blacklisted') ||
+    /\btoken(?:\s+is)?\s+invalid\b/.test(searchable)
   );
 };
 
@@ -102,6 +107,7 @@ const getRequestBearerToken = (config) => {
 
 const api = axios.create({
   baseURL: API_BASE_URL,
+  timeout: API_TIMEOUT_MS,
   headers: {
     Accept: 'application/json',
   },
@@ -137,14 +143,13 @@ api.interceptors.request.use(
 );
 
 const expireSession = () => {
-  if (isRedirectingToLogin) return;
-  isRedirectingToLogin = true;
   clearAuthTokens();
   window.dispatchEvent(new CustomEvent('auth:session-expired'));
 
   const adminPath = window.location.pathname.startsWith('/admin');
   const loginPath = adminPath ? '/admin-login' : '/login';
-  if (window.location.pathname !== loginPath) {
+  if (window.location.pathname !== loginPath && !isRedirectingToLogin) {
+    isRedirectingToLogin = true;
     window.location.replace(loginPath);
   }
 };
@@ -153,29 +158,47 @@ api.interceptors.response.use(
   (response) => response,
   async (error) => {
     const originalRequest = error.config;
+    if (error.response?.status !== 401 || !originalRequest || originalRequest.skipAuth) {
+      return Promise.reject(error);
+    }
+
     const sentAccessToken = getRequestBearerToken(originalRequest);
     const currentAccessToken = getStoredAccessToken();
     const responseData = error.response?.data;
 
-    if (
-      error.response?.status !== 401 ||
-      !isJwtToken(sentAccessToken) ||
-      sentAccessToken !== currentAccessToken ||
-      !hasDefinitiveExpiredTokenResponse(responseData)
-    ) {
+    if (!isJwtToken(sentAccessToken)) {
+      return Promise.reject(error);
+    }
+
+    // Paralel isteklerden biri token'ı zaten yenilediyse, geciken 401 isteğini
+    // yeni access_token ile otomatik olarak 1 kez yeniden dene (race condition koruması).
+    if (sentAccessToken !== currentAccessToken) {
+      if (isJwtToken(currentAccessToken) && !originalRequest._retry) {
+        originalRequest._retry = true;
+        originalRequest.headers.Authorization = `Bearer ${currentAccessToken}`;
+        return api(originalRequest);
+      }
+      return Promise.reject(error);
+    }
+
+    if (!hasDefinitiveInvalidTokenResponse(responseData)) {
       return Promise.reject(error);
     }
 
     const refreshToken = localStorage.getItem('refresh_token');
     const canRefresh =
       isJwtToken(refreshToken) &&
-      !originalRequest?._retry;
+      !originalRequest._retry;
 
     if (canRefresh) {
       originalRequest._retry = true;
       if (!refreshPromise) {
         refreshPromise = axios
-          .post(`${API_BASE_URL}token/refresh/`, { refresh: refreshToken })
+          .post(
+            `${API_BASE_URL}token/refresh/`,
+            { refresh: refreshToken },
+            { timeout: API_TIMEOUT_MS },
+          )
           .then((response) => {
             storeAuthTokens(response.data.access, response.data.refresh || refreshToken);
             return response.data.access;
@@ -190,12 +213,12 @@ api.interceptors.response.use(
         originalRequest.headers.Authorization = `Bearer ${renewedAccessToken}`;
         return api(originalRequest);
       } catch (refreshError) {
-        const refreshWasDefinitelyExpired =
-          refreshError.response?.status === 401 &&
-          hasDefinitiveExpiredTokenResponse(refreshError.response?.data);
+        const status = refreshError.response?.status;
+        const isTerminalRefreshFailure =
+          status === 400 || status === 401 || status === 403 || status === 500;
 
         if (
-          refreshWasDefinitelyExpired &&
+          isTerminalRefreshFailure &&
           getStoredAccessToken() === sentAccessToken
         ) {
           expireSession();

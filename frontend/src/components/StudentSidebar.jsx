@@ -13,14 +13,18 @@ import {
   Target
 } from 'lucide-react';
 import { api } from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import { getEffectiveUserRole } from '../utils/authRole';
 
 const StudentSidebar = () => {
   const navigate = useNavigate();
   const location = useLocation();
+  const { user, isAuthenticated } = useAuth();
   const kisiselBilgiler = useSelector((state) => state.student.kisiselBilgiler);
 
   const studentName = kisiselBilgiler?.adSoyad || localStorage.getItem('studentName') || 'Öğrenci';
   const isActiveUser = localStorage.getItem('is_active') === 'true';
+  const isStudentRole = isAuthenticated && getEffectiveUserRole(user) === 'STUDENT';
 
   // Aktif sayfa durumunu kontrol eden yardımcı fonksiyon
   const getNavClass = (path) => {
@@ -40,7 +44,7 @@ const StudentSidebar = () => {
   const [hasNewAnnouncement, setHasNewAnnouncement] = React.useState(false);
 
   React.useEffect(() => {
-    if (!isActiveUser) return;
+    if (!isActiveUser || !isStudentRole) return;
     const fetchUnread = async () => {
       try {
         const token = localStorage.getItem('access_token');
@@ -64,7 +68,7 @@ const StudentSidebar = () => {
     fetchUnread();
     const interval = setInterval(fetchUnread, 30000); // 30 sn
     return () => clearInterval(interval);
-  }, [isActiveUser, location.pathname]);
+  }, [isActiveUser, isStudentRole, location.pathname]);
 
   return (
     <aside className="w-full md:w-72 bg-white shadow-lg flex flex-col border-r border-slate-100 relative z-10 shrink-0">

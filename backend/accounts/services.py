@@ -56,6 +56,71 @@ def generate_temporary_password(length=12):
 
 
 @transaction.atomic
+def student_register(
+    *,
+    identity_no,
+    first_name,
+    last_name,
+    password,
+    email='',
+    phone='',
+    language='Türkçe',
+    level='A1',
+    identity_document=None,
+):
+    """
+    G1: Yeni aday öğrenci kaydını atomik olarak oluşturur.
+    Başlangıç durumu approval_status='BEKLIYOR', is_approved=False, is_active=False olarak kaydedilir
+    ve TÜBİTAK 2209-A olay günlüğüne (G1) yazılır.
+    """
+    if CustomUser.objects.filter(username=identity_no).exists():
+        raise AccountConflictError('Bu kimlik numarası ile daha önce kayıt oluşturulmuş.')
+
+    try:
+        user = CustomUser(
+            username=identity_no,
+            first_name=first_name,
+            last_name=last_name,
+            email=email,
+            user_type='STUDENT',
+            is_active=False,
+        )
+        user.set_password(password)
+        user.save()
+    except IntegrityError as exc:
+        raise AccountConflictError('Bu kimlik numarası ile daha önce kayıt oluşturulmuş.') from exc
+
+    profile, _created = StudentProfile.objects.get_or_create(user=user)
+    profile.language = language or 'Türkçe'
+    profile.level = level or 'A1'
+    profile.identity_no = identity_no
+    profile.phone = phone
+    profile.email_address = email
+    profile.is_approved = False
+    profile.approval_status = 'BEKLIYOR'
+    if identity_document is not None:
+        profile.identity_document = identity_document
+    profile.save()
+
+    experiment_event_log_create(
+        action_type='STUDENT_REGISTER',
+        task_code='G1',
+        actor=user,
+        target_type='Student',
+        target_id=str(user.id),
+        is_success=True,
+        metadata={
+            'student_username': user.username,
+            'language': profile.language,
+            'level': profile.level,
+            'approval_status': 'BEKLIYOR',
+        },
+        apply_duration_cap=False,
+    )
+    return user, profile
+
+
+@transaction.atomic
 def student_application_review(*, admin_user, identifier, action):
     """
     Admin tarafından öğrenci başvurusunu onaylar veya reddeder.
@@ -331,3 +396,32 @@ def user_force_password_change(*, user, new_password):
     user.must_change_password = False
     user.save(update_fields=['password', 'is_first_login', 'must_change_password'])
     return user
+
+
+VALID_STUDENT_LEVELS = {key for key, _label in StudentProfile.LEVEL_CHOICES}
+
+
+@transaction.atomic
+def student_level_update(*, student, new_level, create_if_missing=False, lock_row=True):
+    """
+    StudentProfile.level alanı için tek yetkili yazma servisidir.
+    Diğer modüller (ör. exams) StudentProfile tablosuna doğrudan yazmak yerine bu servisi çağırır.
+    """
+    normalized_level = str(new_level or '').strip().upper()
+    if normalized_level not in VALID_STUDENT_LEVELS:
+        raise AccountServiceError('Geçerli bir seviye (A1-C2) sağlanmalıdır.')
+
+    queryset = StudentProfile.objects.filter(user=student)
+    if lock_row:
+        queryset = queryset.select_for_update()
+
+    profile = queryset.first()
+    if profile is None:
+        if not create_if_missing:
+            raise AccountNotFoundError('Öğrenci profili bulunamadı.')
+        profile, _created = StudentProfile.objects.get_or_create(user=student)
+
+    previous_level = profile.level
+    profile.level = normalized_level
+    profile.save(update_fields=['level'])
+    return profile, previous_level

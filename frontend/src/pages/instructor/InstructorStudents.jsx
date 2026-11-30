@@ -290,6 +290,7 @@ const InstructorStudents = () => {
     if (!selectedStudentForExamAssign) return [];
 
     return availableExams.filter((exam) => {
+      if (!exam.is_published) return false;
       const examLevel = normalizeLevel(exam.level);
       const isPlacement = exam.exam_type === 'PLACEMENT';
 

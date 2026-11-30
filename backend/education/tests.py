@@ -350,3 +350,151 @@ class StudentCertificateApiTests(APITestCase):
         self.client.force_authenticate(self.student)
         student_assign = self.client.post(self.assign_url, self._payload(), format='multipart')
         self.assertEqual(student_assign.status_code, status.HTTP_403_FORBIDDEN)
+
+
+class Phase3EducationPerformanceAndEventLogTests(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.media_root = tempfile.mkdtemp()
+        cls.settings_override = override_settings(MEDIA_ROOT=cls.media_root)
+        cls.settings_override.enable()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.settings_override.disable()
+        shutil.rmtree(cls.media_root, ignore_errors=True)
+        super().tearDownClass()
+
+    def setUp(self):
+        from .models import CourseMaterial, MaterialCategory
+
+        self.instructor = CustomUser.objects.create_user(
+            username='p3-edu-instructor',
+            password='test',
+            user_type='INSTRUCTOR',
+            first_name='Merve',
+            last_name='Hoca',
+        )
+        self.instructor.instructor_profile.department = 'ingilizce'
+        self.instructor.instructor_profile.save(update_fields=['department'])
+
+        self.students = []
+        for idx in range(5):
+            student = CustomUser.objects.create_user(
+                username=f'p3-edu-student-{idx}',
+                password='test',
+                user_type='STUDENT',
+                first_name=f'Öğrenci{idx}',
+                last_name='Test',
+            )
+            student.student_profile.language = 'İngilizce'
+            student.student_profile.level = 'B1'
+            student.student_profile.save(update_fields=['language', 'level'])
+            self.students.append(student)
+
+        self.student = self.students[0]
+        StudentLevelEvaluation.objects.create(
+            student=self.student,
+            instructor=self.instructor,
+            evaluated_level='B1',
+            average_score=82,
+            is_passed=True,
+            assigned_new_level='B1',
+        )
+
+        self.category = MaterialCategory.objects.create(name='Gramer', icon_type='pdf')
+        for idx in range(5):
+            CourseMaterial.objects.create(
+                title=f'Materyal {idx}',
+                category=self.category,
+                language='ingilizce',
+                level='B1',
+                file=SimpleUploadedFile(f'mat_{idx}.pdf', b'%PDF-1.4 content'),
+                file_size='0.1 MB',
+                uploaded_by=self.instructor,
+            )
+            InstructorTask.objects.create(
+                instructor=self.instructor,
+                student=self.students[idx],
+                title=f'Görev {idx}',
+                task_type='okuma',
+                file=SimpleUploadedFile(f'task_{idx}.pdf', b'%PDF-1.4 task'),
+            )
+            StudentCertificate.objects.create(
+                student=self.student,
+                instructor=self.instructor,
+                level=['A1', 'A2', 'B1', 'B2', 'C1'][idx],
+                certificate_file=SimpleUploadedFile(
+                    f'cert_{idx}.pdf',
+                    b'%PDF-1.4 cert',
+                    content_type='application/pdf',
+                ),
+            )
+
+    def test_instructor_archive_has_no_n_plus_one_queries(self):
+        self.client.force_authenticate(self.instructor)
+        with self.assertNumQueries(2):
+            response = self.client.get('/api/education/instructor/archive/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 10)
+
+    def test_instructor_student_list_has_no_n_plus_one_queries(self):
+        self.client.force_authenticate(self.instructor)
+        with self.assertNumQueries(1):
+            response = self.client.get('/api/education/instructor/students/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 5)
+
+    def test_student_certificates_list_has_no_n_plus_one_queries(self):
+        self.client.force_authenticate(self.student)
+        with self.assertNumQueries(1):
+            response = self.client.get('/api/education/student/certificates/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 5)
+
+    def test_course_materials_access_logs_g3_event_and_has_constant_queries(self):
+        from analytics.models import ExperimentEventLog
+
+        self.client.force_authenticate(self.student)
+        # 1: student_profile, 2: MaterialCategory, 3: CourseMaterial, 4-6: SAVEPOINT + ExperimentEventLog INSERT + RELEASE
+        with self.assertNumQueries(6):
+            response = self.client.get('/api/education/materials/')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data['Gramer']), 5)
+        log = ExperimentEventLog.objects.filter(
+            task_code='G3',
+            action_type='MATERIAL_ACCESS',
+            actor=self.student,
+        ).first()
+        self.assertIsNotNone(log)
+        self.assertTrue(log.is_success)
+        self.assertEqual(log.metadata.get('material_count'), 5)
+
+    def test_certificate_assign_logs_g3_event(self):
+        from analytics.models import ExperimentEventLog
+
+        self.client.force_authenticate(self.instructor)
+        response = self.client.post(
+            '/api/education/instructor/assign-certificate/',
+            {
+                'student_id': self.student.id,
+                'level': 'B1',
+                'certificate_file': SimpleUploadedFile(
+                    'b1_cert.pdf',
+                    b'%PDF-1.4 cert',
+                    content_type='application/pdf',
+                ),
+            },
+            format='multipart',
+        )
+        self.assertIn(response.status_code, (status.HTTP_200_OK, status.HTTP_201_CREATED))
+        log = ExperimentEventLog.objects.filter(
+            task_code='G3',
+            action_type='CERTIFICATE_ASSIGN',
+            actor=self.instructor,
+        ).first()
+        self.assertIsNotNone(log)
+        self.assertTrue(log.is_success)
+        self.assertEqual(log.metadata.get('level'), 'B1')

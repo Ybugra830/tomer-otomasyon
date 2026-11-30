@@ -1206,3 +1206,485 @@ class Phase1ExamRBACAndIntegrityTests(TestCase):
 
         self.client.force_authenticate(self.en_student)
         self.assertEqual(self.client.get(endpoint).status_code, 200)
+
+
+class Phase3ExamsPerformanceConsistencyAndLogTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.level_a1 = Seviye.objects.create(ad='A1')
+        cls.level_b1 = Seviye.objects.create(ad='B1')
+
+        cls.admin = CustomUser.objects.create_user(
+            username='p3-admin',
+            password='admin-password',
+            user_type='ADMIN',
+            is_staff=True,
+        )
+        cls.en_instructor = CustomUser.objects.create_user(
+            username='p3-en-instructor',
+            password='instructor-password',
+            user_type='INSTRUCTOR',
+            first_name='Can',
+            last_name='Hoca',
+        )
+        cls.en_instructor.instructor_profile.department = 'ingilizce'
+        cls.en_instructor.instructor_profile.save(update_fields=['department'])
+
+        cls.de_instructor = CustomUser.objects.create_user(
+            username='p3-de-instructor',
+            password='instructor-password',
+            user_type='INSTRUCTOR',
+        )
+        cls.de_instructor.instructor_profile.department = 'almanca'
+        cls.de_instructor.instructor_profile.save(update_fields=['department'])
+
+        cls.student = CustomUser.objects.create_user(
+            username='88800011122',
+            password='student-password',
+            user_type='STUDENT',
+            first_name='Ece',
+            last_name='Demir',
+        )
+        cls.student.student_profile.language = 'İngilizce'
+        cls.student.student_profile.level = 'B1'
+        cls.student.student_profile.identity_no = '88800011122'
+        cls.student.student_profile.save(update_fields=['language', 'level', 'identity_no'])
+
+        cls.exams = []
+        cls.questions = []
+        for idx in range(5):
+            exam = LevelExam.objects.create(
+                title=f'P3 English Exam {idx}',
+                exam_type='PLACEMENT' if idx == 0 else 'GRAMMAR',
+                language='ingilizce',
+                level=cls.level_b1,
+                is_published=True,
+            )
+            mc_q = Question.objects.create(
+                level=cls.level_b1,
+                language='ingilizce',
+                question_type='GRAMMAR',
+                text=f'P3 MC Question {idx}',
+                option_a='A',
+                option_b='B',
+                option_c='C',
+                option_d='D',
+                correct_answer='A',
+            )
+            writing_q = Question.objects.create(
+                level=cls.level_b1,
+                language='ingilizce',
+                question_type='WRITING',
+                text=f'P3 Writing Question {idx}',
+            )
+            exam.questions.add(mc_q, writing_q)
+            cls.exams.append(exam)
+            cls.questions.append((mc_q, writing_q))
+
+            StudentAnswer.objects.create(
+                student=cls.student,
+                exam=exam,
+                question=writing_q,
+                text_answer=f'Essay response {idx}',
+            )
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        self.client = APIClient()
+
+    def test_admin_exam_list_has_no_n_plus_one_queries(self):
+        self.client.force_authenticate(self.en_instructor)
+        # 1: user.refresh_from_db, 2: instructor_profile, 3: LevelExam select_related('level')
+        with self.assertNumQueries(3):
+            response = self.client.get('/api/exams/admin/list/')
+        self.assertEqual(response.status_code, 200)
+        self.assertGreaterEqual(len(response.data), 5)
+
+    def test_admin_question_pool_has_no_n_plus_one_queries(self):
+        self.client.force_authenticate(self.en_instructor)
+        with self.assertNumQueries(3):
+            response = self.client.get('/api/exams/admin/questions/')
+        self.assertEqual(response.status_code, 200)
+        self.assertGreaterEqual(len(response.data), 10)
+
+    def test_instructor_pending_writings_has_no_n_plus_one_queries(self):
+        self.client.force_authenticate(self.en_instructor)
+        # 1: StudentAnswer select_related('student', 'exam', 'question') (instructor_profile cached)
+        with self.assertNumQueries(1):
+            response = self.client.get('/api/exams/instructor/pending-writings/')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data), 5)
+
+    def test_duplicate_static_exam_submission_is_rejected_with_400(self):
+        exam = self.exams[0]
+        mc_q, _writing_q = self.questions[0]
+        StudentExamAssignment.objects.create(
+            student=self.student,
+            exam=exam,
+            assigned_by=self.en_instructor,
+            status='BEKLIYOR',
+        )
+        self.client.force_authenticate(self.student)
+
+        first = self.client.post(
+            f'/api/exams/submit-static-exam/{exam.id}/',
+            {'answers': [{'question_id': mc_q.id, 'selected_option': 'A'}]},
+            format='json',
+        )
+        second = self.client.post(
+            f'/api/exams/submit-static-exam/{exam.id}/',
+            {'answers': [{'question_id': mc_q.id, 'selected_option': 'A'}]},
+            format='json',
+        )
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 400)
+
+    def test_student_cannot_access_admin_exam_or_question_detail_or_toggle(self):
+        exam = self.exams[0]
+        mc_q, _writing_q = self.questions[0]
+        self.client.force_authenticate(self.student)
+
+        self.assertEqual(self.client.get(f'/api/exams/admin/questions/{mc_q.id}/').status_code, 403)
+        self.assertEqual(self.client.get(f'/api/exams/admin/detail/{exam.id}/').status_code, 403)
+        self.assertEqual(self.client.post(f'/api/exams/admin/toggle-status/{exam.id}/').status_code, 403)
+
+    def test_g2_g4_g5_g6_flows_record_experiment_event_logs(self):
+        from analytics.models import ExperimentEventLog
+
+        exam = self.exams[0]
+        mc_q, writing_q = self.questions[0]
+
+        # G4: Instructor assigns placement exam
+        self.client.force_authenticate(self.en_instructor)
+        assign_resp = self.client.post(
+            '/api/exams/instructor/assign-exams/',
+            {'student_id': self.student.id, 'exam_ids': [exam.id]},
+            format='json',
+        )
+        self.assertEqual(assign_resp.status_code, 201)
+        self.assertTrue(
+            ExperimentEventLog.objects.filter(
+                task_code='G4',
+                action_type='EXAM_ASSIGN',
+                actor=self.en_instructor,
+                is_success=True,
+            ).exists()
+        )
+
+        # G2: Student submits static exam
+        self.client.force_authenticate(self.student)
+        submit_resp = self.client.post(
+            f'/api/exams/submit-static-exam/{exam.id}/',
+            {
+                'answers': [
+                    {'question_id': mc_q.id, 'selected_option': 'A'},
+                    {'question_id': writing_q.id, 'text_answer': 'My essay'},
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(submit_resp.status_code, 200)
+        self.assertTrue(
+            ExperimentEventLog.objects.filter(
+                task_code='G2',
+                action_type='EXAM_SUBMIT',
+                actor=self.student,
+                is_success=True,
+            ).exists()
+        )
+
+        # G5: Instructor grades writing answer
+        writing_answer = StudentAnswer.objects.get(
+            student=self.student,
+            exam=exam,
+            question=writing_q,
+        )
+        self.client.force_authenticate(self.en_instructor)
+        grade_resp = self.client.post(
+            '/api/exams/instructor/submit-grade/',
+            {'answer_id': writing_answer.id, 'is_writing_successful': True},
+            format='json',
+        )
+        self.assertEqual(grade_resp.status_code, 200)
+        self.assertTrue(
+            ExperimentEventLog.objects.filter(
+                task_code='G5',
+                action_type='WRITING_GRADE',
+                actor=self.en_instructor,
+                is_success=True,
+            ).exists()
+        )
+
+        # G6: Instructor saves level evaluation and levels up student
+        eval_resp = self.client.post(
+            f'/api/exams/instructor/student-evaluation/{self.student.id}/',
+            {
+                'grammar_score': 85,
+                'reading_score': 80,
+                'listening_score': 90,
+                'writing_score': 88,
+                'is_passed': True,
+                'assigned_new_level': 'B2',
+            },
+            format='json',
+        )
+        self.assertEqual(eval_resp.status_code, 201)
+        self.assertTrue(
+            ExperimentEventLog.objects.filter(
+                task_code='G6',
+                action_type='LEVEL_EVALUATION_SAVE',
+                actor=self.en_instructor,
+                is_success=True,
+            ).exists()
+        )
+
+        level_up_resp = self.client.post(
+            '/api/exams/instructor/level-up/',
+            {'student_id': self.student.id, 'new_level': 'C1'},
+            format='json',
+        )
+        self.assertEqual(level_up_resp.status_code, 200)
+        self.assertTrue(
+            ExperimentEventLog.objects.filter(
+                task_code='G6',
+                action_type='LEVEL_UP',
+                actor=self.en_instructor,
+                is_success=True,
+            ).exists()
+        )
+        self.student.student_profile.refresh_from_db()
+        self.assertEqual(self.student.student_profile.level, 'C1')
+
+
+class AdaptiveExamBugRegressionTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.level_a1 = Seviye.objects.create(ad='A1')
+        cls.student = CustomUser.objects.create_user(
+            username='adaptive-reg-student',
+            password='StudentPassword123!',
+            user_type='STUDENT',
+            is_active=True,
+        )
+        cls.student.student_profile.language = 'İngilizce'
+        cls.student.student_profile.level = 'A1'
+        cls.student.student_profile.approval_status = 'ONAYLANDI'
+        cls.student.student_profile.is_approved = True
+        cls.student.student_profile.save()
+
+        # Optionless WRITING question that MUST be skipped by adaptive exam (BUG-04)
+        cls.writing_q = Question.objects.create(
+            text='Write an essay without options',
+            question_type='WRITING',
+            level=cls.level_a1,
+            language='ingilizce',
+            option_a='',
+            option_b='',
+            option_c='',
+            option_d='',
+            correct_answer='',
+        )
+        # Valid 4-option MC question
+        cls.mc_q = Question.objects.create(
+            text='What is 2 + 2?',
+            question_type='GRAMMAR',
+            level=cls.level_a1,
+            language='ingilizce',
+            option_a='4',
+            option_b='3',
+            option_c='5',
+            option_d='6',
+            correct_answer='A',
+        )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(self.student)
+
+    def test_bug01_and_bug04_adaptive_start_skips_writing_reuses_session_and_submits_on_postgres(self):
+        # Start adaptive exam twice -> reuses same open session & skips optionless writing question
+        start_1 = self.client.post('/api/exams/start/', {}, format='json')
+        self.assertEqual(start_1.status_code, 201)
+        self.assertEqual(start_1.data['current_question']['id'], self.mc_q.id)
+
+        start_2 = self.client.post('/api/exams/start/', {}, format='json')
+        self.assertEqual(start_2.status_code, 200)
+        self.assertEqual(start_2.data['session_id'], start_1.data['session_id'])
+        self.assertEqual(StudentExamSession.objects.filter(student=self.student).count(), 1)
+
+        # Submit answer -> PostgreSQL select_for_update(of=('self',)) succeeds without NotSupportedError (BUG-01)
+        submit_resp = self.client.post(
+            '/api/exams/submit-answer/',
+            {
+                'session_id': start_1.data['session_id'],
+                'question_id': self.mc_q.id,
+                'selected_option': 'A',
+            },
+            format='json',
+        )
+        self.assertEqual(submit_resp.status_code, 200)
+        self.assertTrue(submit_resp.data.get('is_finished'))
+
+        # Result endpoint works cleanly
+        result_resp = self.client.get(f"/api/exams/result/{start_1.data['session_id']}/")
+        self.assertEqual(result_resp.status_code, 200)
+        self.assertEqual(result_resp.data['correct_answers'], 1)
+        self.assertEqual(result_resp.data['total_questions'], 1)
+
+
+class FullCycleAndPublishFilterRegressionTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.level_a1 = Seviye.objects.create(ad='A1')
+        cls.level_a2 = Seviye.objects.create(ad='A2')
+        cls.level_c2 = Seviye.objects.create(ad='C2')
+
+        cls.instructor = CustomUser.objects.create_user(
+            username='tr-inst-reg',
+            password='Password123!',
+            user_type='INSTRUCTOR',
+        )
+        cls.instructor.instructor_profile.department = 'turkce'
+        cls.instructor.instructor_profile.save(update_fields=['department'])
+
+        cls.student = CustomUser.objects.create_user(
+            username='tr-student-reg',
+            password='Password123!',
+            user_type='STUDENT',
+        )
+        cls.student.student_profile.language = 'Türkçe'
+        cls.student.student_profile.level = 'A2'
+        cls.student.student_profile.save(update_fields=['language', 'level'])
+
+        cls.draft_placement = LevelExam.objects.create(
+            title='Draft TR Placement',
+            exam_type='PLACEMENT',
+            language='turkce',
+            level=cls.level_a2,
+            is_published=False,
+        )
+        cls.wrong_lang_exam = LevelExam.objects.create(
+            title='Published EN Placement',
+            exam_type='PLACEMENT',
+            language='ingilizce',
+            level=cls.level_a2,
+            is_published=True,
+        )
+        cls.published_placement = LevelExam.objects.create(
+            title='Published TR Placement',
+            exam_type='PLACEMENT',
+            language='turkce',
+            level=cls.level_a2,
+            passing_score=60,
+            is_published=True,
+        )
+        cls.placement_q = Question.objects.create(
+            level=cls.level_a2,
+            language='turkce',
+            question_type='GRAMMAR',
+            text='Placement Q1',
+            option_a='A',
+            option_b='B',
+            option_c='C',
+            option_d='D',
+            correct_answer='A',
+        )
+        cls.published_placement.questions.add(cls.placement_q)
+
+        cls.a1_writing_exam = LevelExam.objects.create(
+            title='Türkçe A1 Yazma Sınavı',
+            exam_type='WRITING',
+            language='turkce',
+            level=cls.level_a1,
+            passing_score=60,
+            is_published=True,
+        )
+        cls.a1_writing_q = Question.objects.create(
+            level=cls.level_a1,
+            language='turkce',
+            question_type='WRITING',
+            text='A1 kompozisyon yazınız.',
+        )
+        cls.a1_writing_exam.questions.add(cls.a1_writing_q)
+
+    def setUp(self):
+        self.client = APIClient()
+
+    def test_available_exams_hides_draft_and_wrong_language_exams(self):
+        StudentExamAssignment.objects.create(
+            student=self.student, exam=self.draft_placement, status='BEKLIYOR'
+        )
+        StudentExamAssignment.objects.create(
+            student=self.student, exam=self.wrong_lang_exam, status='BEKLIYOR'
+        )
+        StudentExamAssignment.objects.create(
+            student=self.student, exam=self.published_placement, status='BEKLIYOR'
+        )
+        self.client.force_authenticate(self.student)
+
+        resp = self.client.get('/api/exams/student/available-exams/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual([item['exam']['id'] for item in resp.data], [self.published_placement.id])
+
+    def test_static_placement_confirms_level_and_writing_numeric_score_persists_to_results(self):
+        StudentExamAssignment.objects.create(
+            student=self.student, exam=self.published_placement, status='BEKLIYOR'
+        )
+        self.client.force_authenticate(self.student)
+
+        # Fail A2 placement -> confirmed A1
+        submit_resp = self.client.post(
+            f'/api/exams/submit-static-exam/{self.published_placement.id}/',
+            {'answers': [{'question_id': self.placement_q.id, 'selected_option': 'D'}]},
+            format='json',
+        )
+        self.assertEqual(submit_resp.status_code, 200)
+        self.student.student_profile.refresh_from_db()
+        status_info = get_student_level_status(self.student.student_profile)
+        self.assertEqual(status_info['confirmed_level'], 'A1')
+
+        # Instructor assigns A1 writing exam, student submits, instructor grades 85
+        self.client.force_authenticate(self.instructor)
+        assign_resp = self.client.post(
+            '/api/exams/instructor/assign-exams/',
+            {'student_id': self.student.id, 'exam_ids': [self.a1_writing_exam.id]},
+            format='json',
+        )
+        self.assertEqual(assign_resp.status_code, 201)
+
+        self.client.force_authenticate(self.student)
+        w_submit = self.client.post(
+            f'/api/exams/submit-static-exam/{self.a1_writing_exam.id}/',
+            {'answers': [{'question_id': self.a1_writing_q.id, 'selected_option': 'Benim adım Hassan.'}]},
+            format='json',
+        )
+        self.assertEqual(w_submit.status_code, 200)
+
+        w_answer = StudentAnswer.objects.get(student=self.student, exam=self.a1_writing_exam)
+        self.client.force_authenticate(self.instructor)
+        grade_resp = self.client.post(
+            '/api/exams/instructor/submit-grade/',
+            {'answer_id': w_answer.id, 'is_writing_successful': True, 'score': 85},
+            format='json',
+        )
+        self.assertEqual(grade_resp.status_code, 200)
+        self.assertEqual(grade_resp.data['score'], 85.0)
+
+        # Student results endpoint includes writing score 85
+        self.client.force_authenticate(self.student)
+        results_resp = self.client.get('/api/exams/student/evaluations/')
+        self.assertEqual(results_resp.status_code, 200)
+        self.assertTrue(
+            any(r['exam_name'] == 'Türkçe A1 Yazma Sınavı' and r['score'] == 85.0 for r in results_resp.data)
+        )
+
+    def test_level_up_rejects_above_c2(self):
+        self.client.force_authenticate(self.instructor)
+        resp = self.client.post(
+            '/api/exams/instructor/level-up/',
+            {'student_id': self.student.id, 'new_level': 'C3'},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, 400)

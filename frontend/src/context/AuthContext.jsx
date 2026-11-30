@@ -32,7 +32,7 @@ export const AuthProvider = ({ children }) => {
 
     const redirectToLogin = useCallback(() => {
         const currentPath = window.location.pathname;
-        const publicPaths = new Set(['/', '/login', '/admin-login']);
+        const publicPaths = new Set(['/', '/register', '/login', '/admin-login']);
         if (publicPaths.has(currentPath)) return;
 
         const loginPath = currentPath.startsWith('/admin') ? '/admin-login' : '/login';
@@ -72,11 +72,12 @@ export const AuthProvider = ({ children }) => {
 
         const handleExpiredSession = () => {
             dispatch(logoutAction());
+            redirectToLogin();
         };
 
         window.addEventListener('auth:session-expired', handleExpiredSession);
         return () => window.removeEventListener('auth:session-expired', handleExpiredSession);
-    }, [dispatch, restoreSession]);
+    }, [dispatch, redirectToLogin, restoreSession]);
 
     return (
         <AuthContext.Provider value={{

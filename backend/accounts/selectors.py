@@ -138,11 +138,12 @@ def authenticated_user_profile_data_get(*, user, request=None):
 
 
 def _student_users_base_queryset():
-    """Süper kullanıcı/staff hesaplarını hariç tutan temel öğrenci sorgusu."""
+    """Süper kullanıcı/staff ve profilsiz yetim hesapları hariç tutan temel öğrenci sorgusu."""
     return CustomUser.objects.filter(
         user_type='STUDENT',
         is_staff=False,
         is_superuser=False,
+        student_profile__isnull=False,
     )
 
 
@@ -167,7 +168,10 @@ def admin_dashboard_stats_get():
         rejected=Count('id', filter=Q(student_profile__approval_status='REDDEDILDI')),
     )
 
-    instructor_counts = CustomUser.objects.filter(user_type='INSTRUCTOR').aggregate(
+    instructor_counts = CustomUser.objects.filter(
+        user_type='INSTRUCTOR',
+        instructor_profile__isnull=False,
+    ).aggregate(
         total=Count('id'),
         active=Count('id', filter=Q(is_active=True)),
     )
@@ -328,13 +332,49 @@ def instructor_get_by_id(*, instructor_id):
 def instructor_ids_for_language(*, canonical_language):
     """
     Verilen kanonik dil branşına ait eğitmenlerin kullanıcı ID'lerini döndürür.
-    Diğer modüller (ör. communications) için açık salt-okunur selector.
+    Diğer modüller (ör. communications, education) için açık salt-okunur selector.
     """
     if not canonical_language:
         return InstructorProfile.objects.none().values_list('user_id', flat=True)
     return InstructorProfile.objects.filter(
         language_query('department', canonical_language)
     ).values_list('user_id', flat=True)
+
+
+def student_profile_get(*, user, lock_row=False):
+    """Öğrencinin StudentProfile kaydını salt-okunur (veya atomik kilitli) olarak döndürür."""
+    queryset = StudentProfile.objects.filter(user=user)
+    if lock_row:
+        queryset = queryset.select_for_update()
+    return queryset.first()
+
+
+def student_profile_by_identity_no(*, identity_no):
+    """Kimlik/pasaport numarasıyla öğrenci profilini ve kullanıcısını tek sorguda döndürür."""
+    return (
+        StudentProfile.objects.select_related('user')
+        .filter(identity_no=identity_no)
+        .first()
+    )
+
+
+def student_profiles_for_language(*, canonical_language):
+    """Verilen kanonik dil branşına ait öğrenci profillerini select_related('user') ile döndürür."""
+    if not canonical_language:
+        return StudentProfile.objects.none()
+    return (
+        StudentProfile.objects.select_related('user')
+        .filter(language_query('language', canonical_language))
+    )
+
+
+def student_user_with_profile_get(*, student_id):
+    """ID üzerinden STUDENT rolündeki kullanıcıyı profiliyle birlikte tek sorguda döndürür."""
+    return (
+        CustomUser.objects.filter(id=student_id, user_type__iexact='STUDENT')
+        .select_related('student_profile')
+        .first()
+    )
 
 
 def instructor_has_related_records(*, instructor_user):

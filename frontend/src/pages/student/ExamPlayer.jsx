@@ -1,11 +1,13 @@
 import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { api } from '../../services/AdminExamApi';
+import { useAuth } from '../../context/AuthContext';
 import { Loader2, ChevronRight, AlertCircle, Clock, Volume2, BookOpen } from 'lucide-react';
 
 const ExamPlayer = () => {
     const { id } = useParams();
     const navigate = useNavigate();
+    const { retrySession } = useAuth();
 
     const [exam, setExam] = useState(null);
     const [questions, setQuestions] = useState([]);
@@ -71,6 +73,7 @@ const ExamPlayer = () => {
                 if (isFetchActive && isMountedRef.current) {
                     setError(
                         err.response?.data?.error ||
+                        err.response?.data?.detail ||
                         err.message ||
                         'Sınav verileri yüklenirken bir sorun oluştu.'
                     );
@@ -159,13 +162,20 @@ const ExamPlayer = () => {
                 clearInterval(timerRef.current);
                 timerRef.current = null;
             }
+            if (typeof retrySession === 'function') {
+                await retrySession();
+            }
             alert('Sınavınız başarıyla tamamlandı.');
             navigate('/ogrenci-panel', { replace: true });
         } catch (err) {
             console.error(err);
             isSubmittingRef.current = false;
             if (isMountedRef.current) {
-                setError(err.response?.data?.error || 'Sınav gönderilirken bir hata oluştu.');
+                setError(
+                    err.response?.data?.error ||
+                    err.response?.data?.detail ||
+                    'Sınav gönderilirken bir hata oluştu.'
+                );
                 setIsSubmitting(false);
             }
         }
@@ -192,7 +202,7 @@ const ExamPlayer = () => {
                     <h2 className="text-xl font-bold text-slate-800 mb-2">Başarısız</h2>
                     <p className="text-slate-600 mb-6">{error || 'Bu sınavda henüz soru bulunmuyor.'}</p>
                     <button
-                        onClick={() => navigate('/aktif-sinavlarim')}
+                        onClick={() => navigate('/ogrenci-panel')}
                         className="px-6 py-3 bg-slate-800 text-white rounded-xl font-bold"
                     >
                         Geri Dön
