@@ -2,6 +2,7 @@ import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import Header from './components/Header';
 import Footer from './components/Footer';
+import ProtectedRoute from './components/ProtectedRoute';
 import RegistrationPage from './pages/RegistrationPage';
 import LoginPage from './pages/LoginPage';
 import AdminDashboard from './pages/AdminDashboard';
@@ -49,45 +50,222 @@ const SessionBootstrapGate = ({ children }) => {
 const AppRoutes = () => {
   return (
     <SessionBootstrapGate>
-        <div className="min-h-screen flex flex-col bg-slate-50 text-slate-800">
+      <div className="min-h-screen flex flex-col bg-slate-50 text-slate-800">
+        <Header />
 
-          <Header />
+        <main className="flex-grow flex items-center justify-center p-4 md:p-10 relative overflow-hidden">
+          <Routes>
+            {/* Kamuya Açık Rotalar */}
+            <Route path="/" element={<RegistrationPage />} />
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/admin-login" element={<AdminLogin />} />
 
-          <main className="flex-grow flex items-center justify-center p-4 md:p-10 relative overflow-hidden">
-            {/* Ambient Decorative Blobs - Removed for Corporate Theme */}
+            {/* Admin Rotaları */}
+            <Route
+              path="/admin-panel"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN']}>
+                  <AdminDashboard />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin-ogrenciler"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN']}>
+                  <StudentManagement />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin-duyurular"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN']}>
+                  <SystemAnnouncements />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin-egitmen-ekle"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN']}>
+                  <AddInstructor />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin-sinav-merkezi"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN']}>
+                  <ExamCenter />
+                </ProtectedRoute>
+              }
+            />
 
-            <Routes>
-              <Route path="/" element={<RegistrationPage />} />
-              <Route path="/login" element={<LoginPage />} />
-              <Route path="/admin-login" element={<AdminLogin />} />
-              <Route path="/admin-panel" element={<AdminDashboard />} />
-              <Route path="/admin-ogrenciler" element={<StudentManagement />} />
-              <Route path="/egitmen-sinavlar" element={<ExamCenter />} />
-              <Route path="/admin-duyurular" element={<SystemAnnouncements />} />
-              <Route path="/admin-egitmen-ekle" element={<AddInstructor />} />
-              <Route path="/ogrenci-panel" element={<StudentDashboard />} />
-              <Route path="/sifre-belirle" element={<ForcePasswordChange />} />
-              <Route path="/egitmen-panel/*" element={<InstructorDashboard />} />
-              <Route path="/egitmen-ogrenciler" element={<InstructorStudents />} />
-              <Route path="/egitmen-degerlendirme" element={<InstructorEvaluation />} />
-              <Route path="/egitmen-mesajlar" element={<InstructorMessages />} />
-              <Route path="/egitmen-materyal" element={<InstructorMaterials />} />
-              <Route path="/egitmen-canli" element={<InstructorLiveClass />} />
-              <Route path="/egitmen-duyurular" element={<InstructorAnnouncements />} />
-              <Route path="/profil" element={<StudentProfile />} />
-              <Route path="/materyaller" element={<CourseMaterials />} />
-              <Route path="/canli-dersler" element={<LiveClasses />} />
-              <Route path="/sinav-sonuclari" element={<ExamResults />} />
-              <Route path="/egitmen-gorevleri" element={<InstructorTasks />} />
-              <Route path="/duyurular" element={<StudentAnnouncements />} />
-              <Route path="/sertifikalar" element={<Certificates />} />
-              <Route path="/sinav/seviye-tespit" element={<AdaptiveExam />} />
-              <Route path="/sinav-coz/:id" element={<ExamPlayer />} />
-            </Routes>
-          </main>
+            {/* Ortak Admin / Eğitmen Rotası */}
+            <Route
+              path="/egitmen-sinavlar"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN', 'INSTRUCTOR']}>
+                  <ExamCenter />
+                </ProtectedRoute>
+              }
+            />
 
-          <Footer />
-        </div>
+            {/* Eğitmen Rotaları */}
+            <Route
+              path="/egitmen-panel/*"
+              element={
+                <ProtectedRoute allowedRoles={['INSTRUCTOR']}>
+                  <InstructorDashboard />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/egitmen-ogrenciler"
+              element={
+                <ProtectedRoute allowedRoles={['INSTRUCTOR']}>
+                  <InstructorStudents />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/egitmen-degerlendirme"
+              element={
+                <ProtectedRoute allowedRoles={['INSTRUCTOR']}>
+                  <InstructorEvaluation />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/egitmen-mesajlar"
+              element={
+                <ProtectedRoute allowedRoles={['INSTRUCTOR']}>
+                  <InstructorMessages />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/egitmen-materyal"
+              element={
+                <ProtectedRoute allowedRoles={['INSTRUCTOR']}>
+                  <InstructorMaterials />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/egitmen-canli"
+              element={
+                <ProtectedRoute allowedRoles={['INSTRUCTOR']}>
+                  <InstructorLiveClass />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/egitmen-duyurular"
+              element={
+                <ProtectedRoute allowedRoles={['INSTRUCTOR']}>
+                  <InstructorAnnouncements />
+                </ProtectedRoute>
+              }
+            />
+
+            {/* Ortak Oturumlu Rota */}
+            <Route
+              path="/sifre-belirle"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN', 'INSTRUCTOR', 'STUDENT']}>
+                  <ForcePasswordChange />
+                </ProtectedRoute>
+              }
+            />
+
+            {/* Öğrenci Rotaları */}
+            <Route
+              path="/ogrenci-panel"
+              element={
+                <ProtectedRoute allowedRoles={['STUDENT']}>
+                  <StudentDashboard />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/profil"
+              element={
+                <ProtectedRoute allowedRoles={['STUDENT']}>
+                  <StudentProfile />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/materyaller"
+              element={
+                <ProtectedRoute allowedRoles={['STUDENT']}>
+                  <CourseMaterials />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/canli-dersler"
+              element={
+                <ProtectedRoute allowedRoles={['STUDENT']}>
+                  <LiveClasses />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/sinav-sonuclari"
+              element={
+                <ProtectedRoute allowedRoles={['STUDENT']}>
+                  <ExamResults />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/egitmen-gorevleri"
+              element={
+                <ProtectedRoute allowedRoles={['STUDENT']}>
+                  <InstructorTasks />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/duyurular"
+              element={
+                <ProtectedRoute allowedRoles={['STUDENT']}>
+                  <StudentAnnouncements />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/sertifikalar"
+              element={
+                <ProtectedRoute allowedRoles={['STUDENT']}>
+                  <Certificates />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/sinav/seviye-tespit"
+              element={
+                <ProtectedRoute allowedRoles={['STUDENT']}>
+                  <AdaptiveExam />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/sinav-coz/:id"
+              element={
+                <ProtectedRoute allowedRoles={['STUDENT']}>
+                  <ExamPlayer />
+                </ProtectedRoute>
+              }
+            />
+          </Routes>
+        </main>
+
+        <Footer />
+      </div>
     </SessionBootstrapGate>
   );
 };

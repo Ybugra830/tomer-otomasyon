@@ -1,8 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import axios from 'axios';
-import TomerApi from '../../services/TomerApi';
-import { clearAuthTokens } from '../../services/api';
+import { api, clearAuthTokens } from '../../services/api';
 import {
     User,
     ArrowRight,
@@ -42,13 +40,7 @@ const RegistrationComplete = () => {
     const fetchProfile = async () => {
         try {
             setLoading(true);
-            const token = localStorage.getItem('access_token');
-
-            const res = await axios.get('http://127.0.0.1:8000/api/accounts/profile/', {
-                headers: {
-                    'Authorization': `Bearer ${token}`
-                }
-            });
+            const res = await api.get('accounts/profile/');
             const data = res.data;
             setProfileData(data);
             setFormData({
@@ -93,7 +85,6 @@ const RegistrationComplete = () => {
         setUpdateMsg(null);
 
         try {
-            const token = localStorage.getItem('access_token');
             const formDataToSend = new FormData();
 
             Object.keys(formData).forEach(key => {
@@ -103,12 +94,7 @@ const RegistrationComplete = () => {
             if (files.identity_document) formDataToSend.append('identity_document', files.identity_document);
             if (files.discount_document) formDataToSend.append('discount_document', files.discount_document);
 
-            const response = await axios.post('http://127.0.0.1:8000/api/accounts/profile/update/', formDataToSend, {
-                headers: {
-                    'Authorization': `Bearer ${token}`,
-                    'Content-Type': 'multipart/form-data',
-                }
-            });
+            const response = await api.post('accounts/profile/update/', formDataToSend);
 
             setUpdateMsg({ type: 'success', text: 'Bilgileriniz kaydedildi. Asıl UZEM paneline yönlendiriliyorsunuz...' });
             window.scrollTo({ top: 0, behavior: 'smooth' });

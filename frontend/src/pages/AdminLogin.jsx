@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
-import { login } from '../store/slices/authSlice';
-import { api, storeAuthTokens } from '../services/api';
+import { login, logout } from '../store/slices/authSlice';
+import { api, clearAuthTokens, storeAuthTokens } from '../services/api';
+import { isAdminUser } from '../utils/authRole';
 
 const AdminLogin = () => {
   const [username, setUsername] = useState('');
@@ -19,22 +19,41 @@ const AdminLogin = () => {
     setLoading(true);
 
     try {
-      const response = await axios.post('http://localhost:8000/api/token/', {
-        username,
-        password
-      });
+      const response = await api.post(
+        'token/',
+        {
+          username: username.trim(),
+          password,
+        },
+        { skipAuth: true },
+      );
 
       if (response.data.access) {
         storeAuthTokens(response.data.access, response.data.refresh);
-        const profileResponse = await api.get('accounts/profile/');
-        dispatch(login({
-          user: profileResponse.data.user,
+        const profileResponse = await api.get('accounts/me/');
+        const payload = {
+          user: profileResponse.data.user || profileResponse.data,
           profile: profileResponse.data,
-        }));
-        navigate('/admin-panel');
+        };
+
+        if (!isAdminUser(payload)) {
+          clearAuthTokens();
+          dispatch(logout());
+          setError('Bu giriş ekranı yalnızca yönetici (ADMIN) hesapları içindir.');
+          return;
+        }
+
+        dispatch(login(payload));
+        navigate('/admin-panel', { replace: true });
       }
     } catch (err) {
-      setError(err.response?.data?.detail || 'Giriş başarısız. Lütfen bilgilerinizi kontrol edin.');
+      clearAuthTokens();
+      dispatch(logout());
+      setError(
+        err.response?.data?.detail ||
+          err.response?.data?.error ||
+          'Giriş başarısız. Lütfen bilgilerinizi kontrol edin.',
+      );
     } finally {
       setLoading(false);
     }

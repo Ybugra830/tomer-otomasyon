@@ -109,9 +109,15 @@ const api = axios.create({
 
 api.interceptors.request.use(
   (config) => {
-    const accessToken = localStorage.getItem('access_token');
-    if (accessToken) {
-      config.headers.Authorization = `Bearer ${accessToken}`;
+    if (config.skipAuth) {
+      config.headers.delete?.('Authorization');
+      delete config.headers.Authorization;
+      delete config.headers.authorization;
+    } else {
+      const accessToken = localStorage.getItem('access_token');
+      if (accessToken) {
+        config.headers.Authorization = `Bearer ${accessToken}`;
+      }
     }
 
     const isFormDataRequest =

@@ -111,7 +111,7 @@ export const submitApplication = async (endpoint, formData) => {
 
 export const ogrenciLogin = async (formData) => {
   try {
-    const response = await api.post('http://127.0.0.1:8000/api/accounts/login/student/', formData);
+    const response = await api.post('accounts/login/student/', formData, { skipAuth: true });
     return response;
   } catch (error) {
     console.error('Error logging in:', error);

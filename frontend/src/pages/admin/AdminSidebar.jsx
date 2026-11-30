@@ -1,26 +1,41 @@
-import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
   Users,
   UserCheck,
-  Megaphone
+  ClipboardList,
+  Megaphone,
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
+
+const ADMIN_NAV_ITEMS = [
+  { path: '/admin-panel', label: 'Genel Bakış', Icon: LayoutDashboard },
+  { path: '/admin-ogrenciler', label: 'Öğrenci Yönetimi', Icon: Users },
+  { path: '/admin-egitmen-ekle', label: 'Eğitmen Yönetimi', Icon: UserCheck },
+  { path: '/admin-sinav-merkezi', label: 'Sınav Merkezi', Icon: ClipboardList },
+  { path: '/admin-duyurular', label: 'Sistem Duyuruları', Icon: Megaphone },
+];
 
 const AdminSidebar = () => {
   const navigate = useNavigate();
   const location = useLocation();
+  const { user } = useAuth();
+
+  const adminUser = user?.user || user;
+  const displayName =
+    `${adminUser?.first_name || adminUser?.ad || ''} ${adminUser?.last_name || adminUser?.soyad || ''}`.trim() ||
+    'Yönetici Hesabı';
 
   const getLinkClass = (path) => {
     return location.pathname === path
-      ? "w-full text-left flex items-center gap-3 p-3 rounded-xl bg-blue-600 text-white font-bold shadow-md transition-all"
-      : "w-full text-left flex items-center gap-3 p-3 rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white font-medium transition-all group";
+      ? 'w-full text-left flex items-center gap-3 p-3 rounded-xl bg-blue-600 text-white font-bold shadow-md transition-all'
+      : 'w-full text-left flex items-center gap-3 p-3 rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white font-medium transition-all group';
   };
 
   const getIconClass = (path) => {
     return location.pathname === path
-      ? "w-5 h-5 text-white"
-      : "w-5 h-5 text-slate-500 group-hover:text-slate-300 transition-colors";
+      ? 'w-5 h-5 text-white'
+      : 'w-5 h-5 text-slate-500 group-hover:text-slate-300 transition-colors';
   };
 
   return (
@@ -32,31 +47,26 @@ const AdminSidebar = () => {
       </div>
 
       <nav className="flex-grow p-6 space-y-2 overflow-y-auto">
-        <button onClick={() => navigate('/admin-panel')} className={getLinkClass('/admin-panel')}>
-          <LayoutDashboard className={getIconClass('/admin-panel')} />
-          Genel Bakış
-        </button>
-        <button onClick={() => navigate('/admin-ogrenciler')} className={getLinkClass('/admin-ogrenciler')}>
-          <Users className={getIconClass('/admin-ogrenciler')} />
-          Öğrenci Yönetimi
-        </button>
-        <button onClick={() => navigate('/admin-egitmen-ekle')} className={getLinkClass('/admin-egitmen-ekle')}>
-          <UserCheck className={getIconClass('/admin-egitmen-ekle')} />
-          Eğitmen Yönetimi
-        </button>
-        <button onClick={() => navigate('/admin-duyurular')} className={getLinkClass('/admin-duyurular')}>
-          <Megaphone className={getIconClass('/admin-duyurular')} />
-          Sistem Duyuruları
-        </button>
+        {ADMIN_NAV_ITEMS.map(({ path, label, Icon }) => (
+          <button
+            key={path}
+            type="button"
+            onClick={() => navigate(path)}
+            className={getLinkClass(path)}
+          >
+            <Icon className={getIconClass(path)} />
+            {label}
+          </button>
+        ))}
       </nav>
 
       <div className="p-6 border-t border-slate-800/50 mt-auto bg-slate-900/50">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-full bg-blue-600 flex items-center justify-center text-white font-bold text-lg shadow-inner">
-            A
+            {displayName.charAt(0).toUpperCase()}
           </div>
           <div>
-            <p className="text-sm font-bold text-white">Yönetici Hesabı</p>
+            <p className="text-sm font-bold text-white">{displayName}</p>
             <p className="text-xs text-slate-400">Sistem Yetkilisi</p>
           </div>
         </div>

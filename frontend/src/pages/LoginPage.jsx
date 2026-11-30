@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import axios from 'axios';
 import logo from '../assets/DAİRESEL LOGO.png';
 import { useDispatch } from 'react-redux';
 import { login } from '../store/slices/authSlice';
@@ -47,11 +46,14 @@ export default function LoginPage() {
 
     if (activeTab === 'student') {
       try {
-        // Doğrudan axios ile accounts login endpoint'ine gidiyoruz
-        const response = await axios.post('http://127.0.0.1:8000/api/accounts/login/student/', {
-          tc_pasaport_no: formData.username,
-          password: formData.password
-        });
+        const response = await api.post(
+          'accounts/login/student/',
+          {
+            tc_pasaport_no: formData.username,
+            password: formData.password
+          },
+          { skipAuth: true }
+        );
 
         if (response.status === 200) {
           setStatus('success');
@@ -81,10 +83,14 @@ export default function LoginPage() {
     } else {
       // Akademisyen Girişi
       try {
-        const response = await axios.post('http://127.0.0.1:8000/api/accounts/login/instructor/', {
-          username: formData.username,
-          password: formData.password
-        });
+        const response = await api.post(
+          'accounts/login/instructor/',
+          {
+            username: formData.username,
+            password: formData.password
+          },
+          { skipAuth: true }
+        );
 
         if (response.status === 200) {
           setStatus('success');
@@ -101,8 +107,8 @@ export default function LoginPage() {
             localStorage.setItem('is_active', 'true');
           }
 
-          // Yönlendirme mantığı: İlk giriş ise şifre belirlemeye yolla
-          if (response.data.is_first_login) {
+          // Yönlendirme mantığı: İlk giriş veya zorunlu şifre değişikliği ise şifre belirlemeye yolla
+          if (response.data.must_change_password || response.data.is_first_login) {
             setTimeout(() => navigate('/sifre-belirle'), 1000);
           } else {
             setTimeout(() => navigate('/egitmen-panel'), 1000);

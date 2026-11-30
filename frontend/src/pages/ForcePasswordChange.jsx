@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import axios from 'axios';
+import { api } from '../services/api';
 import logo from '../assets/DAİRESEL LOGO.png';
 import { ShieldAlert, KeyRound, ArrowRight } from 'lucide-react';
 
@@ -30,12 +30,8 @@ export default function ForcePasswordChange() {
     try {
       setError('');
       // Backend'deki `new_password` anahtarına dikkat
-      const response = await axios.post('http://127.0.0.1:8000/api/accounts/instructor/change-password/', {
+      const response = await api.post('accounts/instructor/change-password/', {
         new_password: formData.newPassword
-      }, {
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('access_token')}`
-        }
       });
 
       alert(response.data.message || 'Şifreniz başarıyla güncellendi! Konsola yönlendiriliyorsunuz.');

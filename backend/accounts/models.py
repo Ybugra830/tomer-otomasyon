@@ -12,6 +12,7 @@ class CustomUser(AbstractUser):
     ]
     user_type = models.CharField(max_length=20, choices=USER_TYPE_CHOICES, default='STUDENT')
     is_first_login = models.BooleanField(default=True)
+    must_change_password = models.BooleanField(default=False)
 
     def __str__(self):
         # first_name ve last_name boş ise username döner
@@ -39,6 +40,11 @@ class StudentProfile(models.Model):
         ('TC', 'TC Kimlik'),
         ('PASSPORT', 'Pasaport'),
         ('OTHER', 'Diğer'),
+    ]
+    APPROVAL_STATUS_CHOICES = [
+        ('BEKLIYOR', 'Bekliyor'),
+        ('ONAYLANDI', 'Onaylandı'),
+        ('REDDEDILDI', 'Reddedildi'),
     ]
 
     user = models.OneToOneField(CustomUser, on_delete=models.CASCADE, related_name='student_profile')
@@ -70,6 +76,12 @@ class StudentProfile(models.Model):
     identity_document = models.FileField(upload_to='kimlik_dosyalari/', blank=True, null=True)
     discount_document = models.FileField(upload_to='indirim_belgeleri/', blank=True, null=True)
     is_approved = models.BooleanField(default=False)
+    approval_status = models.CharField(
+        max_length=20,
+        choices=APPROVAL_STATUS_CHOICES,
+        default='BEKLIYOR',
+        db_index=True,
+    )
 
     def __str__(self):
         return f"{self.user.first_name} {self.user.last_name} - Öğrenci Profili".strip()
@@ -125,7 +137,7 @@ def create_user_profile(sender, instance, created, **kwargs):
                     user=instance,
                     defaults={
                         'sicil_no': f"SICIL_{unique_suffix}",
-                        'department': 'OTHER'
+                        'department': 'diger'
                     }
                 )
         except Exception as e:

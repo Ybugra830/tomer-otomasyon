@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import StudentSidebar from '../components/StudentSidebar';
 import { Search, Filter, FileText, Headphones, Download, PlayCircle, NotebookPen, CheckCircle2, X, Loader2 } from 'lucide-react';
-import axios from 'axios';
+import { api } from '../services/api';
 
 const CourseMaterials = () => {
   const [searchTerm, setSearchTerm] = useState('');
@@ -17,18 +17,12 @@ const CourseMaterials = () => {
   const [isSavingNote, setIsSavingNote] = useState(false);
   const [noteSaved, setNoteSaved] = useState(false);
 
-  const getAuthHeader = () => ({
-    Authorization: `Bearer ${localStorage.getItem('access_token')}`
-  });
-
   // Materyalleri API'den çek
   useEffect(() => {
     const fetchMaterials = async () => {
       setIsLoading(true);
       try {
-        const response = await axios.get('http://127.0.0.1:8000/api/education/materials/', {
-          headers: getAuthHeader()
-        });
+        const response = await api.get('education/materials/');
         setMaterialsData(response.data);
       } catch (error) {
         console.error("Materyaller çekilemedi", error);
@@ -48,10 +42,9 @@ const CourseMaterials = () => {
     setNoteSaved(false);
 
     try {
-      const response = await axios.get(
-        `http://127.0.0.1:8000/api/education/notes/?material_id=${material.id}`,
-        { headers: getAuthHeader() }
-      );
+      const response = await api.get('education/notes/', {
+        params: { material_id: material.id }
+      });
       setNoteText(response.data.note_text || '');
     } catch (error) {
       console.error("Not çekilemedi", error);
@@ -76,11 +69,9 @@ const CourseMaterials = () => {
     setNoteSaved(false);
 
     try {
-      await axios.post('http://127.0.0.1:8000/api/education/notes/', {
+      await api.post('education/notes/', {
         material_id: selectedMaterial.id,
         note_text: noteText
-      }, {
-        headers: getAuthHeader()
       });
 
       setNoteSaved(true);

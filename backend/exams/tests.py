@@ -875,3 +875,334 @@ class StudentLevelEvaluationApiTests(TestCase):
                 )
 
         self.assertFalse(StudentLevelEvaluation.objects.exists())
+
+
+class Phase1ExamRBACAndIntegrityTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.level_a1 = Seviye.objects.create(ad='A1')
+        cls.level_b1 = Seviye.objects.create(ad='B1')
+
+        cls.admin = CustomUser.objects.create_user(
+            username='p1-admin',
+            password='admin-password',
+            user_type='ADMIN',
+            is_staff=True,
+        )
+        cls.en_instructor = CustomUser.objects.create_user(
+            username='p1-en-instructor',
+            password='instructor-password',
+            user_type='INSTRUCTOR',
+        )
+        cls.en_instructor.instructor_profile.department = 'ingilizce'
+        cls.en_instructor.instructor_profile.save(update_fields=['department'])
+
+        cls.de_instructor = CustomUser.objects.create_user(
+            username='p1-de-instructor',
+            password='instructor-password',
+            user_type='INSTRUCTOR',
+        )
+        cls.de_instructor.instructor_profile.department = 'almanca'
+        cls.de_instructor.instructor_profile.save(update_fields=['department'])
+
+        cls.en_student = CustomUser.objects.create_user(
+            username='77700011122',
+            password='student-password',
+            user_type='STUDENT',
+        )
+        cls.en_student.student_profile.language = 'İngilizce'
+        cls.en_student.student_profile.level = 'B1'
+        cls.en_student.student_profile.identity_no = '77700011122'
+        cls.en_student.student_profile.save(update_fields=['language', 'level', 'identity_no'])
+
+        cls.de_student = CustomUser.objects.create_user(
+            username='77700011133',
+            password='student-password',
+            user_type='STUDENT',
+        )
+        cls.de_student.student_profile.language = 'Almanca'
+        cls.de_student.student_profile.level = 'A1'
+        cls.de_student.student_profile.identity_no = '77700011133'
+        cls.de_student.student_profile.save(update_fields=['language', 'level', 'identity_no'])
+
+        cls.published_en_exam = LevelExam.objects.create(
+            title='Published English Placement',
+            exam_type='PLACEMENT',
+            language='ingilizce',
+            level=cls.level_b1,
+            is_published=True,
+        )
+        cls.unpublished_en_exam = LevelExam.objects.create(
+            title='Draft English Placement',
+            exam_type='PLACEMENT',
+            language='ingilizce',
+            level=cls.level_b1,
+            is_published=False,
+        )
+        cls.published_de_exam = LevelExam.objects.create(
+            title='Published German Placement',
+            exam_type='PLACEMENT',
+            language='almanca',
+            level=cls.level_a1,
+            is_published=True,
+        )
+
+        cls.en_writing_question = Question.objects.create(
+            level=cls.level_b1,
+            language='ingilizce',
+            question_type='WRITING',
+            text='Write a short paragraph.',
+        )
+        cls.published_en_exam.questions.add(cls.en_writing_question)
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        self.client = APIClient()
+
+    def test_get_static_exam_questions_blocks_fallback_unpublished_unassigned_and_wrong_branch(self):
+        # Anonymous -> 401
+        self.assertEqual(
+            self.client.get(f'/api/exams/student/get-exam-questions/{self.published_en_exam.id}/').status_code,
+            401,
+        )
+
+        # Non-existent exam -> 404 (no LevelExam.objects.first() fallback)
+        self.client.force_authenticate(self.en_student)
+        self.assertEqual(
+            self.client.get('/api/exams/student/get-exam-questions/999999/').status_code,
+            404,
+        )
+
+        # Student without assignment on published exam -> 403
+        self.assertEqual(
+            self.client.get(f'/api/exams/student/get-exam-questions/{self.published_en_exam.id}/').status_code,
+            403,
+        )
+
+        # Student with assignment on UNPUBLISHED exam -> 403
+        StudentExamAssignment.objects.create(
+            student=self.en_student,
+            exam=self.unpublished_en_exam,
+            assigned_by=self.en_instructor,
+            status='BEKLIYOR',
+        )
+        self.assertEqual(
+            self.client.get(f'/api/exams/student/get-exam-questions/{self.unpublished_en_exam.id}/').status_code,
+            403,
+        )
+
+        # Student with COMPLETED assignment on published exam -> 403
+        completed = StudentExamAssignment.objects.create(
+            student=self.en_student,
+            exam=self.published_en_exam,
+            assigned_by=self.en_instructor,
+            status='TAMAMLANDI',
+        )
+        self.assertEqual(
+            self.client.get(f'/api/exams/student/get-exam-questions/{self.published_en_exam.id}/').status_code,
+            403,
+        )
+        completed.delete()
+
+        # Student with ACTIVE assignment on published exam -> 200
+        StudentExamAssignment.objects.create(
+            student=self.en_student,
+            exam=self.published_en_exam,
+            assigned_by=self.en_instructor,
+            status='BEKLIYOR',
+        )
+        ok_student = self.client.get(f'/api/exams/student/get-exam-questions/{self.published_en_exam.id}/')
+        self.assertEqual(ok_student.status_code, 200)
+        self.assertEqual(ok_student.data['exam']['id'], self.published_en_exam.id)
+
+        # Instructor wrong branch -> 403, own branch -> 200
+        self.client.force_authenticate(self.de_instructor)
+        self.assertEqual(
+            self.client.get(f'/api/exams/student/get-exam-questions/{self.published_en_exam.id}/').status_code,
+            403,
+        )
+        self.client.force_authenticate(self.en_instructor)
+        self.assertEqual(
+            self.client.get(f'/api/exams/student/get-exam-questions/{self.published_en_exam.id}/').status_code,
+            200,
+        )
+
+        # Admin -> 200
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(
+            self.client.get(f'/api/exams/student/get-exam-questions/{self.unpublished_en_exam.id}/').status_code,
+            200,
+        )
+
+    def test_admin_assign_exam_enforces_role_and_instructor_branch(self):
+        endpoint = '/api/exams/admin/assign/'
+
+        # Anonymous -> 401
+        self.assertEqual(
+            self.client.post(endpoint, {'tc_pasaport_no': self.en_student.username}, format='json').status_code,
+            401,
+        )
+
+        # Student -> 403
+        self.client.force_authenticate(self.en_student)
+        self.assertEqual(
+            self.client.post(endpoint, {'tc_pasaport_no': self.en_student.username}, format='json').status_code,
+            403,
+        )
+
+        # Instructor assigning another branch's student -> 403
+        self.client.force_authenticate(self.de_instructor)
+        self.assertEqual(
+            self.client.post(
+                endpoint,
+                {'tc_pasaport_no': self.en_student.username, 'exam_id': self.published_de_exam.id},
+                format='json',
+            ).status_code,
+            403,
+        )
+
+        # Instructor assigning another branch's exam to own student -> 403
+        self.client.force_authenticate(self.en_instructor)
+        self.assertEqual(
+            self.client.post(
+                endpoint,
+                {'tc_pasaport_no': self.en_student.username, 'exam_id': self.published_de_exam.id},
+                format='json',
+            ).status_code,
+            403,
+        )
+
+        # Instructor assigning own-branch exam to own-branch student -> 201
+        ok_inst = self.client.post(
+            endpoint,
+            {'tc_pasaport_no': self.en_student.username, 'exam_id': self.published_en_exam.id},
+            format='json',
+        )
+        self.assertEqual(ok_inst.status_code, 201)
+
+        # Admin assigning German exam to German student -> 201
+        self.client.force_authenticate(self.admin)
+        ok_admin = self.client.post(
+            endpoint,
+            {'tc_pasaport_no': self.de_student.username, 'exam_id': self.published_de_exam.id},
+            format='json',
+        )
+        self.assertEqual(ok_admin.status_code, 201)
+
+    def test_instructor_submit_grade_enforces_role_and_branch(self):
+        endpoint = '/api/exams/instructor/submit-grade/'
+        answer = StudentAnswer.objects.create(
+            student=self.en_student,
+            exam=self.published_en_exam,
+            question=self.en_writing_question,
+            text_answer='Sample essay answer',
+        )
+
+        # Anonymous -> 401
+        self.assertEqual(
+            self.client.post(endpoint, {'answer_id': answer.id, 'is_writing_successful': True}, format='json').status_code,
+            401,
+        )
+
+        # Student & Admin -> 403
+        for user in (self.en_student, self.admin):
+            self.client.force_authenticate(user)
+            self.assertEqual(
+                self.client.post(endpoint, {'answer_id': answer.id, 'is_writing_successful': True}, format='json').status_code,
+                403,
+            )
+
+        # Different branch instructor -> 403
+        self.client.force_authenticate(self.de_instructor)
+        self.assertEqual(
+            self.client.post(endpoint, {'answer_id': answer.id, 'is_writing_successful': True}, format='json').status_code,
+            403,
+        )
+
+        # Matching branch instructor -> 200
+        self.client.force_authenticate(self.en_instructor)
+        ok_response = self.client.post(
+            endpoint,
+            {'answer_id': answer.id, 'is_writing_successful': True},
+            format='json',
+        )
+        self.assertEqual(ok_response.status_code, 200)
+
+    def test_instructor_level_up_requires_role_branch_and_evaluation_with_writing_score(self):
+        endpoint = '/api/exams/instructor/level-up/'
+
+        # Anonymous -> 401
+        self.assertEqual(
+            self.client.post(endpoint, {'student_id': self.en_student.id, 'new_level': 'B2'}, format='json').status_code,
+            401,
+        )
+
+        # Student & Admin -> 403
+        for user in (self.en_student, self.admin):
+            self.client.force_authenticate(user)
+            self.assertEqual(
+                self.client.post(endpoint, {'student_id': self.en_student.id, 'new_level': 'B2'}, format='json').status_code,
+                403,
+            )
+
+        # Wrong branch instructor -> 403
+        self.client.force_authenticate(self.de_instructor)
+        self.assertEqual(
+            self.client.post(endpoint, {'student_id': self.en_student.id, 'new_level': 'B2'}, format='json').status_code,
+            403,
+        )
+
+        # Matching branch instructor WITHOUT evaluation -> 400
+        self.client.force_authenticate(self.en_instructor)
+        self.assertEqual(
+            self.client.post(endpoint, {'student_id': self.en_student.id, 'new_level': 'B2'}, format='json').status_code,
+            400,
+        )
+
+        # Evaluation WITHOUT writing_score -> 400
+        StudentLevelEvaluation.objects.create(
+            student=self.en_student,
+            instructor=self.en_instructor,
+            evaluated_level='B1',
+            grammar_score=80,
+            writing_score=None,
+            average_score=80,
+            is_passed=True,
+            assigned_new_level='B2',
+        )
+        self.assertEqual(
+            self.client.post(endpoint, {'student_id': self.en_student.id, 'new_level': 'B2'}, format='json').status_code,
+            400,
+        )
+
+        # Evaluation WITH writing_score -> 200
+        StudentLevelEvaluation.objects.create(
+            student=self.en_student,
+            instructor=self.en_instructor,
+            evaluated_level='B1',
+            grammar_score=80,
+            writing_score=85,
+            average_score=82.5,
+            is_passed=True,
+            assigned_new_level='B2',
+        )
+        ok_response = self.client.post(
+            endpoint,
+            {'student_id': self.en_student.id, 'new_level': 'B2'},
+            format='json',
+        )
+        self.assertEqual(ok_response.status_code, 200)
+        self.en_student.student_profile.refresh_from_db()
+        self.assertEqual(self.en_student.student_profile.level, 'B2')
+
+    def test_student_pending_exams_requires_student_role(self):
+        endpoint = '/api/exams/my-assignments/'
+        self.assertEqual(self.client.get(endpoint).status_code, 401)
+
+        for non_student in (self.admin, self.en_instructor):
+            self.client.force_authenticate(non_student)
+            self.assertEqual(self.client.get(endpoint).status_code, 403)
+
+        self.client.force_authenticate(self.en_student)
+        self.assertEqual(self.client.get(endpoint).status_code, 200)

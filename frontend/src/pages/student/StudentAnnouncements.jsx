@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import StudentSidebar from '../../components/StudentSidebar';
 import { Bell, Clock } from 'lucide-react';
-import axios from 'axios';
+import { api } from '../../services/api';
 
 const StudentAnnouncements = () => {
   const [announcements, setAnnouncements] = useState([]);
@@ -10,10 +10,7 @@ const StudentAnnouncements = () => {
   useEffect(() => {
     const fetchAnnouncements = async () => {
       try {
-        const token = localStorage.getItem('access_token');
-        const config = { headers: { Authorization: `Bearer ${token}` } };
-
-        const res = await axios.get('http://127.0.0.1:8000/api/communications/student/announcements/', config);
+        const res = await api.get('communications/student/announcements/');
         setAnnouncements(res.data);
 
         // Işık/Bildirim sönmesi için localStorage güncellemesi

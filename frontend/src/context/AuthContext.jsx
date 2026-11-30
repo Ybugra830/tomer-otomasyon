@@ -50,9 +50,9 @@ export const AuthProvider = ({ children }) => {
         dispatch(restoreSessionStarted());
 
         try {
-            const response = await api.get('accounts/profile/');
+            const response = await api.get('accounts/me/');
             dispatch(loginAction({
-                user: response.data.user,
+                user: response.data.user || response.data,
                 profile: response.data,
             }));
         } catch {

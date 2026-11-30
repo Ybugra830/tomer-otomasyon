@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import axios from 'axios';
+import { api } from '../services/api';
 import { Loader2 } from 'lucide-react';
 
 export default function RegistrationPage() {
@@ -45,15 +45,12 @@ export default function RegistrationPage() {
     }
 
     try {
-      // TomerApi veya global axios kullanmıyoruz ki içeride kalan eski token Registration isteğini engellemesin
-      const cleanAxios = axios.create();
-      const response = await cleanAxios.post(
-        'http://127.0.0.1:8000/api/accounts/register/student/',
+      // Merkezi api istemcisi üzerinden, eski Authorization başlığını temizleyerek kayıt isteği gönder
+      const response = await api.post(
+        'accounts/register/student/',
         formDataToSend,
         {
-          headers: {
-            'Content-Type': 'multipart/form-data',
-          }
+          skipAuth: true,
         }
       );
 

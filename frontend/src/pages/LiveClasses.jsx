@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import StudentSidebar from '../components/StudentSidebar';
 import { Video, Radio, Loader2 } from 'lucide-react';
-import axios from 'axios';
+import { api } from '../services/api';
 
 const LiveClasses = () => {
   const [liveData, setLiveData] = useState({ is_active: false, meet_link: null, message: '', instructor_name: '' });
@@ -10,10 +10,7 @@ const LiveClasses = () => {
   useEffect(() => {
     const fetchLiveClass = async () => {
       try {
-        const token = localStorage.getItem('access_token');
-        const res = await axios.get('http://127.0.0.1:8000/api/education/student/live-class/', {
-          headers: { Authorization: `Bearer ${token}` }
-        });
+        const res = await api.get('education/student/live-class/');
         setLiveData(res.data);
       } catch (err) {
         console.error('Canlı ders verisi çekilemedi:', err);

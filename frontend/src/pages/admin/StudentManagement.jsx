@@ -1,15 +1,49 @@
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
+import { useState, useEffect, useCallback } from 'react';
 import AdminSidebar from './AdminSidebar';
-import { Check, X, Search, Filter, ShieldCheck, Clock, Eye, Download, FileText, UserCircle, FileSearch, XCircle, Loader2, Zap } from 'lucide-react';
+import {
+  Check,
+  X,
+  Search,
+  Filter,
+  ShieldCheck,
+  Clock,
+  Eye,
+  FileText,
+  UserCircle,
+  FileSearch,
+  XCircle,
+  Loader2,
+  Zap,
+  ChevronLeft,
+  ChevronRight,
+  Ban,
+} from 'lucide-react';
 import { assignExam } from '../../services/AdminExamApi';
-import { getStudentDetails, reviewStudentApplication } from '../../services/AdminApi';
+import {
+  getAdminDashboardStats,
+  getAdminStudents,
+  getStudentDetails,
+  reviewStudentApplication,
+} from '../../services/AdminApi';
+import { extractPaginatedData } from '../../utils/pagination';
 
-const API_BASE = 'http://127.0.0.1:8000/api';
+const TAB_TO_STATUS = {
+  bekleyen: 'BEKLIYOR',
+  aktif: 'ONAYLANDI',
+  reddedilen: 'REDDEDILDI',
+};
 
 const StudentManagement = () => {
-  const [activeTab, setActiveTab] = useState('bekleyen'); // 'bekleyen' or 'aktif'
+  const [activeTab, setActiveTab] = useState('bekleyen');
   const [searchTerm, setSearchTerm] = useState('');
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({ count: 0, next: null, previous: null });
+  const [counts, setCounts] = useState({
+    pending_approvals: 0,
+    approved_students: 0,
+    rejected_students: 0,
+  });
+
   const [selectedStudent, setSelectedStudent] = useState(null);
   const [detailData, setDetailData] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -18,11 +52,10 @@ const StudentManagement = () => {
   const [students, setStudents] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  // Sınav atama state'leri
   const [assignLoading, setAssignLoading] = useState(false);
   const [assignDone, setAssignDone] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
-  const [toastType, setToastType] = useState('success'); // 'success' | 'error'
+  const [toastType, setToastType] = useState('success');
 
   const showToast = (msg, type = 'success') => {
     setToastMessage(msg);
@@ -30,37 +63,71 @@ const StudentManagement = () => {
     setTimeout(() => setToastMessage(''), 4000);
   };
 
-  // Backend'den bekleyen başvuruları çek
-  const fetchStudents = async () => {
+  const fetchCounts = useCallback(async () => {
+    try {
+      const stats = await getAdminDashboardStats();
+      setCounts({
+        pending_approvals: stats.pending_approvals || 0,
+        approved_students: stats.approved_students || 0,
+        rejected_students: stats.rejected_students || 0,
+      });
+    } catch (error) {
+      console.error('Özet sayıları alınamadı:', error);
+    }
+  }, []);
+
+  const fetchStudents = useCallback(async () => {
     setLoading(true);
     try {
-      const token = localStorage.getItem('access_token');
-      const response = await axios.get(`${API_BASE}/admin-dashboard-bekleyenler/`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {}
-      });
+      const params = {
+        status: TAB_TO_STATUS[activeTab],
+        page,
+      };
+      if (searchTerm.trim()) {
+        params.search = searchTerm.trim();
+      }
+      const rawData = await getAdminStudents(params);
+      const { items, count, next, previous } = extractPaginatedData(rawData);
 
-      // Backend'den dönen veriyi frontend formatına dönüştür
-      const mapped = response.data.map((item, idx) => ({
-        id: idx + 1,
+      const mapped = items.map((item, idx) => ({
+        id: item.id ?? idx + 1,
         adSoyad: item.ad_soyad,
         kimlikNo: item.tc,
         basvuruTuru: item.basvuru_turu,
+        dil: item.dil || 'Belirtilmedi',
+        seviye: item.seviye || '-',
         kimlikDosyasiUrl: item.kimlik_dosyasi_url,
-        durum: 'Bekliyor',
+        durum: item.durum || 'Bekliyor',
+        durumCode: item.durum_code || 'BEKLIYOR',
       }));
       setStudents(mapped);
+      setPagination({ count, next, previous });
     } catch (error) {
       console.error('Öğrenci verileri alınamadı:', error);
+      showToast('Öğrenci listesi yüklenemedi.', 'error');
     } finally {
       setLoading(false);
     }
-  };
+  }, [activeTab, page, searchTerm]);
+
+  useEffect(() => {
+    fetchCounts();
+  }, [fetchCounts]);
 
   useEffect(() => {
     fetchStudents();
-  }, []);
+  }, [fetchStudents]);
 
-  // "Detay İncele" butonuna basıldığında
+  const handleTabChange = (tab) => {
+    setActiveTab(tab);
+    setPage(1);
+  };
+
+  const handleSearchChange = (event) => {
+    setSearchTerm(event.target.value);
+    setPage(1);
+  };
+
   const handleViewDetail = async (student) => {
     setSelectedStudent(student);
     setDetailLoading(true);
@@ -77,19 +144,16 @@ const StudentManagement = () => {
     }
   };
 
-  // "Kaydı Onayla" butonuna basıldığında
   const handleApprove = async () => {
-    if (!detailData || !detailData.aday) return;
+    if (!detailData?.aday) return;
     setActionLoading(true);
 
     try {
       await reviewStudentApplication(detailData.aday.tc_pasaport_no, 'approve');
       showToast('Öğrenci kaydı başarıyla onaylandı.', 'success');
-
-      // Tabloyu güncelle
-      setStudents(prev => prev.filter(s => s.kimlikNo !== detailData.aday.tc_pasaport_no));
       setSelectedStudent(null);
       setDetailData(null);
+      await Promise.all([fetchStudents(), fetchCounts()]);
     } catch (error) {
       showToast(error.response?.data?.error || 'Onay sırasında bir hata oluştu.', 'error');
     } finally {
@@ -97,18 +161,16 @@ const StudentManagement = () => {
     }
   };
 
-  // "Reddet" butonuna basıldığında
   const handleReject = async () => {
-    if (!detailData || !detailData.aday) return;
+    if (!detailData?.aday) return;
     setActionLoading(true);
 
     try {
       await reviewStudentApplication(detailData.aday.tc_pasaport_no, 'reject');
-      showToast('Öğrenci kaydı başarıyla reddedildi.', 'success');
-
-      setStudents(prev => prev.filter(s => s.kimlikNo !== detailData.aday.tc_pasaport_no));
+      showToast('Öğrenci kaydı reddedildi.', 'success');
       setSelectedStudent(null);
       setDetailData(null);
+      await Promise.all([fetchStudents(), fetchCounts()]);
     } catch (error) {
       showToast(error.response?.data?.error || 'Reddetme sırasında bir hata oluştu.', 'error');
     } finally {
@@ -116,7 +178,6 @@ const StudentManagement = () => {
     }
   };
 
-  // "Seviye Tespit Sınavı Ata" butonuna basıldığında
   const handleAssignExam = async () => {
     if (!detailData?.aday?.tc_pasaport_no) return;
     setAssignLoading(true);
@@ -133,46 +194,71 @@ const StudentManagement = () => {
     }
   };
 
-  const filteredStudents = students.filter(student => {
-    const searchMatch = student.adSoyad.toLowerCase().includes(searchTerm.toLowerCase()) || student.kimlikNo.includes(searchTerm);
-    return searchMatch;
-  });
+  const renderStatusBadge = (durumCode, durumLabel) => {
+    if (durumCode === 'ONAYLANDI') {
+      return (
+        <span className="px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 w-max bg-emerald-50 text-emerald-700 border border-emerald-100">
+          <ShieldCheck className="w-3 h-3" />
+          {durumLabel || 'Onaylandı'}
+        </span>
+      );
+    }
+    if (durumCode === 'REDDEDILDI') {
+      return (
+        <span className="px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 w-max bg-rose-50 text-rose-700 border border-rose-100">
+          <Ban className="w-3 h-3" />
+          {durumLabel || 'Reddedildi'}
+        </span>
+      );
+    }
+    return (
+      <span className="px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 w-max bg-amber-50 text-amber-700 border border-amber-100">
+        <Clock className="w-3 h-3" />
+        {durumLabel || 'Bekliyor'}
+      </span>
+    );
+  };
+
+  const currentTabTitle =
+    activeTab === 'bekleyen'
+      ? 'İnceleme Bekleyen Başvurular'
+      : activeTab === 'aktif'
+        ? 'Onaylı Öğrenciler'
+        : 'Reddedilen Başvurular';
 
   return (
     <div className="w-full flex flex-col md:flex-row min-h-[85vh] rounded-2xl overflow-hidden shadow-2xl border border-slate-200 relative">
-
-      {/* Toast Bildirim */}
       {toastMessage && (
         <div className="fixed top-8 right-8 z-[100] animate-in slide-in-from-top-4 fade-in duration-300">
-          <div className={`px-6 py-4 rounded-xl shadow-xl flex items-center gap-3 font-bold text-white ${toastType === 'success' ? 'bg-emerald-600' : 'bg-rose-600'
-            }`}>
+          <div
+            className={`px-6 py-4 rounded-xl shadow-xl flex items-center gap-3 font-bold text-white ${
+              toastType === 'success' ? 'bg-emerald-600' : 'bg-rose-600'
+            }`}
+          >
             {toastType === 'success' ? <Check className="w-5 h-5" /> : <XCircle className="w-5 h-5" />}
             {toastMessage}
           </div>
         </div>
       )}
 
-      {/* Admin Sidebar */}
       <AdminSidebar />
 
-      {/* Main Content */}
       <main className="flex-grow bg-slate-50 p-6 md:p-10 overflow-auto">
         <div className="max-w-6xl mx-auto space-y-6">
-
-          {/* Header */}
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
               <h1 className="text-3xl font-black text-slate-800 tracking-tight">Öğrenci Yönetimi</h1>
-              <p className="text-slate-500 font-medium mt-1">Sisteme kayıt olan öğrencilerin onay süreçlerini yönetin.</p>
+              <p className="text-slate-500 font-medium mt-1">
+                Sisteme kayıt olan öğrencilerin onay süreçlerini tek veri kaynağı üzerinden yönetin.
+              </p>
             </div>
 
-            {/* Search Bar */}
             <div className="relative w-full md:w-72">
               <input
                 type="text"
                 placeholder="Öğrenci veya TC Ara..."
                 value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
+                onChange={handleSearchChange}
                 className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent text-sm shadow-sm bg-white"
               />
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
@@ -180,29 +266,48 @@ const StudentManagement = () => {
           </div>
 
           {/* Tabs */}
-          <div className="flex gap-2 bg-slate-200/50 p-1 rounded-xl w-max">
+          <div className="flex flex-wrap gap-2 bg-slate-200/50 p-1 rounded-xl w-max">
             <button
-              onClick={() => setActiveTab('bekleyen')}
-              className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-bold transition-all ${activeTab === 'bekleyen'
-                ? 'bg-white text-blue-700 shadow-sm'
-                : 'text-slate-500 hover:text-slate-700 hover:bg-slate-200/50'
-                }`}
+              onClick={() => handleTabChange('bekleyen')}
+              className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-bold transition-all ${
+                activeTab === 'bekleyen'
+                  ? 'bg-white text-blue-700 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-700 hover:bg-slate-200/50'
+              }`}
             >
               <Clock className="w-4 h-4" />
               Onay Bekleyenler
-              <span className="bg-rose-100 text-rose-700 px-2 py-0.5 rounded-full text-xs ml-1">
-                {students.length}
+              <span className="bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full text-xs ml-1">
+                {counts.pending_approvals}
               </span>
             </button>
             <button
-              onClick={() => setActiveTab('aktif')}
-              className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-bold transition-all ${activeTab === 'aktif'
-                ? 'bg-white text-emerald-700 shadow-sm'
-                : 'text-slate-500 hover:text-slate-700 hover:bg-slate-200/50'
-                }`}
+              onClick={() => handleTabChange('aktif')}
+              className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-bold transition-all ${
+                activeTab === 'aktif'
+                  ? 'bg-white text-emerald-700 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-700 hover:bg-slate-200/50'
+              }`}
             >
               <ShieldCheck className="w-4 h-4" />
-              Aktif Öğrenciler
+              Onaylı Öğrenciler
+              <span className="bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full text-xs ml-1">
+                {counts.approved_students}
+              </span>
+            </button>
+            <button
+              onClick={() => handleTabChange('reddedilen')}
+              className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-bold transition-all ${
+                activeTab === 'reddedilen'
+                  ? 'bg-white text-rose-700 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-700 hover:bg-slate-200/50'
+              }`}
+            >
+              <Ban className="w-4 h-4" />
+              Reddedilenler
+              <span className="bg-rose-100 text-rose-700 px-2 py-0.5 rounded-full text-xs ml-1">
+                {counts.rejected_students}
+              </span>
             </button>
           </div>
 
@@ -211,8 +316,11 @@ const StudentManagement = () => {
             <div className="p-4 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
               <h2 className="text-sm font-bold text-slate-600 uppercase tracking-wider flex items-center gap-2">
                 <Filter className="w-4 h-4" />
-                {activeTab === 'bekleyen' ? 'İnceleme Bekleyen Başvurular' : 'Sisteme Kayıtlı Öğrenciler'}
+                {currentTabTitle}
               </h2>
+              <span className="text-xs font-semibold text-slate-500">
+                Toplam {pagination.count} kayıt
+              </span>
             </div>
 
             <div className="overflow-x-auto">
@@ -227,15 +335,16 @@ const StudentManagement = () => {
                     <tr className="bg-white text-slate-500 text-xs uppercase tracking-wider font-bold border-b border-slate-100">
                       <th className="px-6 py-4">Ad Soyad</th>
                       <th className="px-6 py-4">Kimlik No</th>
+                      <th className="px-6 py-4">Dil / Seviye</th>
                       <th className="px-6 py-4">Başvuru Türü</th>
                       <th className="px-6 py-4">Durum</th>
                       <th className="px-6 py-4 text-right">İşlemler</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredStudents.length > 0 ? (
-                      filteredStudents.map((student, idx) => (
-                        <tr key={idx} className="hover:bg-slate-50 transition-colors group">
+                    {students.length > 0 ? (
+                      students.map((student) => (
+                        <tr key={student.id} className="hover:bg-slate-50 transition-colors group">
                           <td className="px-6 py-4">
                             <div className="flex items-center gap-3">
                               <div className="w-9 h-9 rounded-full bg-blue-100 text-blue-700 flex items-center justify-center font-bold text-sm shrink-0">
@@ -248,13 +357,13 @@ const StudentManagement = () => {
                             {student.kimlikNo}
                           </td>
                           <td className="px-6 py-4 text-sm font-medium text-slate-600">
+                            {student.dil} ({student.seviye})
+                          </td>
+                          <td className="px-6 py-4 text-sm font-medium text-slate-600">
                             {student.basvuruTuru}
                           </td>
                           <td className="px-6 py-4">
-                            <span className="px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 w-max bg-amber-50 text-amber-700 border border-amber-100">
-                              <Clock className="w-3 h-3" />
-                              Bekliyor
-                            </span>
+                            {renderStatusBadge(student.durumCode, student.durum)}
                           </td>
                           <td className="px-6 py-4 text-right">
                             <button
@@ -269,7 +378,7 @@ const StudentManagement = () => {
                       ))
                     ) : (
                       <tr>
-                        <td colSpan="5" className="px-6 py-12 text-center text-slate-500 font-medium">
+                        <td colSpan="6" className="px-6 py-12 text-center text-slate-500 font-medium">
                           Bu listede öğrenci bulunmamaktadır.
                         </td>
                       </tr>
@@ -278,8 +387,32 @@ const StudentManagement = () => {
                 </table>
               )}
             </div>
-          </div>
 
+            {/* Pagination Footer */}
+            {(pagination.previous || pagination.next) && (
+              <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/50 flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-500">Sayfa {page}</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    disabled={!pagination.previous}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                    Önceki
+                  </button>
+                  <button
+                    onClick={() => setPage((p) => p + 1)}
+                    disabled={!pagination.next}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    Sonraki
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </main>
 
@@ -287,8 +420,6 @@ const StudentManagement = () => {
       {selectedStudent && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-
-            {/* Modal Header */}
             <div className="px-6 py-4 border-b border-slate-100 flex justify-between items-center bg-slate-50 shrink-0">
               <div className="flex items-center gap-3">
                 <div className="bg-blue-100 p-2 rounded-lg text-blue-700">
@@ -296,18 +427,23 @@ const StudentManagement = () => {
                 </div>
                 <div>
                   <h2 className="text-xl font-black text-slate-800">Başvuru Detayları</h2>
-                  <p className="text-sm font-semibold text-slate-500 uppercase tracking-wide">TC: {selectedStudent.kimlikNo}</p>
+                  <p className="text-sm font-semibold text-slate-500 uppercase tracking-wide">
+                    TC: {selectedStudent.kimlikNo}
+                  </p>
                 </div>
               </div>
               <button
-                onClick={() => { setSelectedStudent(null); setDetailData(null); setAssignDone(false); }}
+                onClick={() => {
+                  setSelectedStudent(null);
+                  setDetailData(null);
+                  setAssignDone(false);
+                }}
                 className="text-slate-400 hover:text-slate-700 bg-white hover:bg-slate-100 p-2 rounded-full transition-colors border border-slate-200 shadow-sm"
               >
                 <XCircle className="w-6 h-6" />
               </button>
             </div>
 
-            {/* Modal Body */}
             <div className="p-6 overflow-y-auto flex-grow bg-slate-50/50">
               {detailLoading ? (
                 <div className="flex items-center justify-center py-16">
@@ -316,38 +452,52 @@ const StudentManagement = () => {
                 </div>
               ) : detailData ? (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-
-                  {/* Kişisel Bilgiler Kartı */}
                   <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-                    <h3 className="text-sm font-bold text-blue-700 uppercase tracking-wider mb-4 border-b border-slate-100 pb-2">Kişisel Bilgiler</h3>
+                    <h3 className="text-sm font-bold text-blue-700 uppercase tracking-wider mb-4 border-b border-slate-100 pb-2">
+                      Kişisel Bilgiler
+                    </h3>
                     <div className="space-y-3">
                       <div className="flex justify-between">
                         <span className="text-slate-500 text-sm font-medium">Ad Soyad</span>
-                        <span className="text-slate-800 text-sm font-bold">{detailData.aday.ad} {detailData.aday.soyad}</span>
+                        <span className="text-slate-800 text-sm font-bold">
+                          {detailData.aday.ad} {detailData.aday.soyad}
+                        </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-500 text-sm font-medium">Kimlik Türü</span>
-                        <span className="text-slate-800 text-sm font-bold">{detailData.aday.kimlik_tipi || '-'}</span>
+                        <span className="text-slate-800 text-sm font-bold">
+                          {detailData.aday.kimlik_tipi || '-'}
+                        </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-500 text-sm font-medium">Kimlik No</span>
-                        <span className="text-slate-800 text-sm font-mono font-bold">{detailData.aday.tc_pasaport_no}</span>
+                        <span className="text-slate-800 text-sm font-mono font-bold">
+                          {detailData.aday.tc_pasaport_no}
+                        </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-500 text-sm font-medium">Uyruk</span>
-                        <span className="text-slate-800 text-sm font-bold">{detailData.aday.uyruk || '-'}</span>
+                        <span className="text-slate-800 text-sm font-bold">
+                          {detailData.aday.uyruk || '-'}
+                        </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-500 text-sm font-medium">Anne / Baba Adı</span>
-                        <span className="text-slate-800 text-sm font-bold">{detailData.aday.anne_adi || '-'} / {detailData.aday.baba_adi || '-'}</span>
+                        <span className="text-slate-800 text-sm font-bold">
+                          {detailData.aday.anne_adi || '-'} / {detailData.aday.baba_adi || '-'}
+                        </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-500 text-sm font-medium">Doğum Yeri</span>
-                        <span className="text-slate-800 text-sm font-bold">{detailData.aday.dogum_yeri || '-'}</span>
+                        <span className="text-slate-800 text-sm font-bold">
+                          {detailData.aday.dogum_yeri || '-'}
+                        </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-500 text-sm font-medium">Doğum Tarihi</span>
-                        <span className="text-slate-800 text-sm font-bold">{detailData.aday.dogum_tarihi || '-'}</span>
+                        <span className="text-slate-800 text-sm font-bold">
+                          {detailData.aday.dogum_tarihi || '-'}
+                        </span>
                       </div>
                       <div className="flex justify-between pt-2 border-t border-slate-50">
                         <span className="text-slate-500 text-sm font-medium">Telefon</span>
@@ -360,7 +510,6 @@ const StudentManagement = () => {
                     </div>
                   </div>
 
-                  {/* Başvuru ve Belgeler */}
                   <div className="space-y-6">
                     {detailData.basvurular.map((b, idx) => (
                       <div key={idx} className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
@@ -370,10 +519,17 @@ const StudentManagement = () => {
                         <div className="space-y-3">
                           <div className="flex justify-between">
                             <span className="text-slate-500 text-sm font-medium">Durum</span>
-                            <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${b.durum === 'BEKLIYOR' ? 'bg-amber-100 text-amber-700' :
-                              b.durum === 'ONAYLANDI' ? 'bg-emerald-100 text-emerald-700' :
-                                'bg-rose-100 text-rose-700'
-                              }`}>{b.durum}</span>
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
+                                b.durum === 'BEKLIYOR'
+                                  ? 'bg-amber-100 text-amber-700'
+                                  : b.durum === 'ONAYLANDI'
+                                    ? 'bg-emerald-100 text-emerald-700'
+                                    : 'bg-rose-100 text-rose-700'
+                              }`}
+                            >
+                              {b.durum}
+                            </span>
                           </div>
                           {b.dil && (
                             <div className="flex justify-between">
@@ -393,33 +549,40 @@ const StudentManagement = () => {
                               <span className="text-slate-800 text-sm font-bold">{b.sube}</span>
                             </div>
                           )}
-                          {b.sinav_turu && (
-                            <div className="flex justify-between">
-                              <span className="text-slate-500 text-sm font-medium">Sınav Türü</span>
-                              <span className="text-slate-800 text-sm font-bold">{b.sinav_turu}</span>
-                            </div>
-                          )}
                         </div>
 
-                        {/* Belgeler */}
                         <div className="mt-4 space-y-2">
-                          <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Yüklenen Belgeler</h4>
+                          <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
+                            Yüklenen Belgeler
+                          </h4>
                           {b.kimlik_dosyasi_url && (
-                            <a href={b.kimlik_dosyasi_url} target="_blank" rel="noreferrer"
-                              className="flex items-center justify-between p-3 rounded-lg border border-slate-100 bg-slate-50 group hover:bg-blue-50 transition-colors">
+                            <a
+                              href={b.kimlik_dosyasi_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="flex items-center justify-between p-3 rounded-lg border border-slate-100 bg-slate-50 group hover:bg-blue-50 transition-colors"
+                            >
                               <div className="flex items-center gap-2">
                                 <FileText className="w-5 h-5 text-slate-400 group-hover:text-blue-500" />
-                                <span className="text-sm font-bold text-slate-700 group-hover:text-blue-700">Kimlik/Pasaport Belgesi</span>
+                                <span className="text-sm font-bold text-slate-700 group-hover:text-blue-700">
+                                  Kimlik/Pasaport Belgesi
+                                </span>
                               </div>
                               <span className="text-xs font-semibold text-blue-600">Görüntüle ↗</span>
                             </a>
                           )}
                           {b.indirim_belgesi_url && (
-                            <a href={b.indirim_belgesi_url} target="_blank" rel="noreferrer"
-                              className="flex items-center justify-between p-3 rounded-lg border border-slate-100 bg-slate-50 group hover:bg-emerald-50 transition-colors">
+                            <a
+                              href={b.indirim_belgesi_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="flex items-center justify-between p-3 rounded-lg border border-slate-100 bg-slate-50 group hover:bg-emerald-50 transition-colors"
+                            >
                               <div className="flex items-center gap-2">
                                 <FileSearch className="w-5 h-5 text-slate-400 group-hover:text-emerald-500" />
-                                <span className="text-sm font-bold text-slate-700 group-hover:text-emerald-700">İndirim Belgesi</span>
+                                <span className="text-sm font-bold text-slate-700 group-hover:text-emerald-700">
+                                  İndirim Belgesi
+                                </span>
                               </div>
                               <span className="text-xs font-semibold text-emerald-600">Görüntüle ↗</span>
                             </a>
@@ -428,32 +591,28 @@ const StudentManagement = () => {
                       </div>
                     ))}
                   </div>
-
                 </div>
               ) : (
                 <div className="text-center py-12 text-slate-500">Detay bilgisi alınamadı.</div>
               )}
             </div>
 
-            {/* Modal Footer (Aksiyonlar) */}
-            {detailData && detailData.basvurular && detailData.basvurular.some(b => b.durum === 'BEKLIYOR') && (
-              <div className="px-6 py-4 border-t border-slate-100 bg-white shrink-0 flex items-center justify-between">
+            {detailData?.basvurular?.length > 0 && (
+              <div className="px-6 py-4 border-t border-slate-100 bg-white shrink-0 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <span className="text-sm font-medium text-slate-500">Mevcut Durum:</span>
-                  <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-700">
-                    Bekliyor
-                  </span>
+                  {renderStatusBadge(detailData.basvurular[0].durum, detailData.basvurular[0].durum)}
                 </div>
 
-                <div className="flex items-center gap-3">
-                  {/* Seviye Tespit Sınavı Ata Butonu */}
+                <div className="flex flex-wrap items-center gap-3">
                   <button
                     onClick={handleAssignExam}
                     disabled={assignLoading || assignDone || actionLoading}
-                    className={`flex items-center gap-2 px-5 py-2.5 rounded-xl font-bold transition-all text-sm ${assignDone
-                      ? 'bg-violet-100 text-violet-700 border border-violet-200 cursor-not-allowed'
-                      : 'bg-violet-600 text-white hover:bg-violet-700 shadow-md hover:shadow-lg disabled:opacity-50'
-                      }`}
+                    className={`flex items-center gap-2 px-5 py-2.5 rounded-xl font-bold transition-all text-sm ${
+                      assignDone
+                        ? 'bg-violet-100 text-violet-700 border border-violet-200 cursor-not-allowed'
+                        : 'bg-violet-600 text-white hover:bg-violet-700 shadow-md hover:shadow-lg disabled:opacity-50'
+                    }`}
                   >
                     {assignLoading ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
@@ -465,30 +624,37 @@ const StudentManagement = () => {
                     {assignLoading ? 'Atanıyor...' : assignDone ? 'Sınav Atandı' : 'Seviye Tespit Sınavı Ata'}
                   </button>
 
-                  <button
-                    onClick={handleReject}
-                    disabled={actionLoading}
-                    className="flex items-center gap-2 px-5 py-2.5 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 font-bold transition-colors disabled:opacity-50"
-                  >
-                    {actionLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <X className="w-4 h-4" />}
-                    Reddet
-                  </button>
-                  <button
-                    onClick={handleApprove}
-                    disabled={actionLoading}
-                    className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 font-bold shadow-md hover:shadow-lg transition-all disabled:opacity-50"
-                  >
-                    {actionLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-                    Kaydı Onayla
-                  </button>
+                  {detailData.basvurular[0].durum !== 'REDDEDILDI' && (
+                    <button
+                      onClick={handleReject}
+                      disabled={actionLoading}
+                      className="flex items-center gap-2 px-5 py-2.5 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 font-bold transition-colors disabled:opacity-50"
+                    >
+                      {actionLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <X className="w-4 h-4" />}
+                      Reddet
+                    </button>
+                  )}
+
+                  {detailData.basvurular[0].durum !== 'ONAYLANDI' && (
+                    <button
+                      onClick={handleApprove}
+                      disabled={actionLoading}
+                      className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 font-bold shadow-md hover:shadow-lg transition-all disabled:opacity-50"
+                    >
+                      {actionLoading ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Check className="w-4 h-4" />
+                      )}
+                      Kaydı Onayla
+                    </button>
+                  )}
                 </div>
               </div>
             )}
-
           </div>
         </div>
       )}
-
     </div>
   );
 };

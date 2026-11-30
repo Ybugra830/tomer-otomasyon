@@ -24,6 +24,11 @@ from .models import (
 from api.models import Seviye
 from accounts.models import StudentProfile, CustomUser
 from accounts.language_utils import canonicalize_language
+from accounts.permissions import (
+    IsAdminOrInstructorRole,
+    IsInstructorRole,
+    IsStudentRole,
+)
 from .level_rules import get_student_level_status, normalize_student_level
 
 
@@ -566,12 +571,10 @@ class AdminQuestionPoolView(APIView):
                 status=status.HTTP_201_CREATED,
             )
 
-        except Exception as e:
-            print("===== SORU OLUSTURMA HATASI =====")
-            traceback.print_exc()
-            print("=================================")
+        except Exception:
+            logger.exception('Soru oluşturulurken beklenmeyen bir hata oluştu.')
             return Response(
-                {'error': str(e), 'detail': 'Sunucu tarafinda beklenmeyen bir hata olustu.'},
+                {'error': 'Sunucu tarafında beklenmeyen bir hata oluştu.'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
@@ -730,13 +733,10 @@ class AdminExamListView(APIView):
                     status=status.HTTP_201_CREATED,
                 )
 
-        except Exception as e:
-            print("===== SINAV OLUSTURMA HATASI =====")
-            import traceback
-            traceback.print_exc()
-            print("==================================")
+        except Exception:
+            logger.exception('Sınav oluşturulurken beklenmeyen bir hata oluştu.')
             return Response(
-                {'error': str(e), 'detail': 'Sunucu tarafinda beklenmeyen bir hata olustu.'},
+                {'error': 'Sunucu tarafında beklenmeyen bir hata oluştu.'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
@@ -832,7 +832,7 @@ class AdminExamDetailView(APIView):
 #  7) AdminAssignExamView  -- Sinav Atama
 # ==============================================================
 class AdminAssignExamView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAdminOrInstructorRole]
 
     def post(self, request):
         tc_pasaport_no = request.data.get('tc_pasaport_no')
@@ -844,6 +844,20 @@ class AdminAssignExamView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        is_admin = bool(
+            request.user.is_staff
+            or request.user.is_superuser
+            or getattr(request.user, 'user_type', None) == 'ADMIN'
+        )
+        instructor_branch = None
+        if not is_admin:
+            instructor_branch = _get_instructor_branch_safe(request.user)
+            if instructor_branch is None:
+                return Response(
+                    {'error': 'Eğitmen branşı bulunamadı.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
         # Ogrenciyi bul (identity_no uzerinden StudentProfile -> user)
         try:
             profile = StudentProfile.objects.select_related('user').get(identity_no=tc_pasaport_no)
@@ -852,6 +866,12 @@ class AdminAssignExamView(APIView):
             return Response(
                 {'error': f'Bu kimlik numarasina ({tc_pasaport_no}) sahip ogrenci bulunamadi.'},
                 status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if not is_admin and _normalize_language(profile.language) != instructor_branch:
+            return Response(
+                {'error': 'Yalnızca kendi branşınızdaki öğrencilere sınav atayabilirsiniz.'},
+                status=status.HTTP_403_FORBIDDEN,
             )
 
         # Sinavi bul
@@ -863,11 +883,17 @@ class AdminAssignExamView(APIView):
                     {'error': 'Belirtilen sinav bulunamadi.'},
                     status=status.HTTP_404_NOT_FOUND,
                 )
+            if not is_admin and _normalize_language(exam.language) != instructor_branch:
+                return Response(
+                    {'error': 'Yalnızca kendi branşınızdaki sınavları atayabilirsiniz.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
         else:
             # Otomatik: en guncel aktif Seviye Tespit Sinavini bul
-            exam = LevelExam.objects.filter(
-                exam_type='PLACEMENT'
-            ).order_by('-id').first()
+            exam_qs = LevelExam.objects.filter(exam_type='PLACEMENT')
+            if not is_admin:
+                exam_qs = exam_qs.filter(language=instructor_branch)
+            exam = exam_qs.order_by('-id').first()
 
             if not exam:
                 return Response(
@@ -886,6 +912,7 @@ class AdminAssignExamView(APIView):
         assignment = StudentExamAssignment.objects.create(
             student=student_user,
             exam=exam,
+            assigned_by=request.user,
             status='BEKLIYOR',
         )
 
@@ -901,7 +928,7 @@ class AdminAssignExamView(APIView):
 #  8) StudentPendingExamsView  -- Ogrencinin Bekleyen Sinavlari
 # ==============================================================
 class StudentPendingExamsView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStudentRole]
 
     def get(self, request):
         assignments = StudentExamAssignment.objects.filter(
@@ -1265,24 +1292,53 @@ class InstructorAssignExamsView(APIView):
 #  9.2) InstructorLevelUpStudentView -- Kur Atlatma Mekanizması
 # ==============================================================
 class InstructorLevelUpStudentView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsInstructorRole]
 
     def post(self, request):
-        if request.user.user_type != 'INSTRUCTOR':
-            return Response({'error': 'Yetki reddedildi.'}, status=status.HTTP_403_FORBIDDEN)
-            
         student_id = request.data.get('student_id')
-        new_level = request.data.get('new_level') # 'A2', 'B1' vb.
-        
-        from accounts.models import CustomUser
+        new_level = str(request.data.get('new_level') or '').strip().upper()
+        valid_levels = {value for value, _label in CEFR_LEVEL_CHOICES}
+
+        if not student_id or new_level not in valid_levels:
+            return Response(
+                {'error': 'Geçerli bir student_id ve new_level (A1-C2) sağlanmalıdır.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        instructor_branch = _get_instructor_branch_safe(request.user)
+        if instructor_branch is None:
+            return Response(
+                {'error': 'Eğitmen branşı bulunamadı.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         student = get_object_or_404(CustomUser, id=student_id, user_type='STUDENT')
-        
-        if hasattr(student, 'student_profile') and student.student_profile:
-            student.student_profile.level = new_level
-            student.student_profile.save()
-            return Response({'status': 'success', 'message': f'Ogrenci seviyesi {new_level} kura yukseltildi.'}, status=status.HTTP_200_OK)
-        
-        return Response({'error': 'Ogrenci profili bulunamadi.'}, status=status.HTTP_400_BAD_REQUEST)
+        profile = StudentProfile.objects.filter(user=student).first()
+        if not profile:
+            return Response({'error': 'Öğrenci profili bulunamadı.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if _normalize_language(profile.language) != instructor_branch:
+            return Response(
+                {'error': 'Yalnızca kendi branşınızdaki öğrencilerin kurunu yükseltebilirsiniz.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        has_complete_evaluation = StudentLevelEvaluation.objects.filter(
+            student=student,
+            writing_score__isnull=False,
+        ).exists()
+        if not has_complete_evaluation:
+            return Response(
+                {'error': 'Yazma puanı girilmiş bir kur değerlendirme kaydı olmadan seviye yükseltilemez.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        profile.level = new_level
+        profile.save(update_fields=['level'])
+        return Response(
+            {'status': 'success', 'message': f'Öğrenci seviyesi {new_level} kuruna yükseltildi.'},
+            status=status.HTTP_200_OK,
+        )
 
 
 # ==============================================================
@@ -1292,17 +1348,49 @@ class GetStaticExamQuestionsView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, exam_id):
-        # 1. ATAMA DOĞRULAMASI VEYA KATI 404 (get_object_or_404) İPTAL EDİLDİ
         exam = LevelExam.objects.filter(id=exam_id).first()
-        
-        # Eğer sahte/hardcoded ID (ör: 1) yollandıysa ve veritabanında yoksa, çökmeyi engellemek için ilk sınavı al.
         if not exam:
-            exam = LevelExam.objects.first()
-            if not exam:
-                return Response({'error': 'Veritabanında hiç sınav yok! Lütfen admin panelinden bir sınav ekleyin.'}, status=404)
+            return Response({'error': 'Sınav bulunamadı.'}, status=status.HTTP_404_NOT_FOUND)
 
-        # Doğrudan hocanın/adminin atadığı statik sorular çekiliyor.
-        # Hiçbir is_adaptive veya seviye tespit kuralı yok!
+        user = request.user
+        is_admin = bool(
+            user.is_staff
+            or user.is_superuser
+            or getattr(user, 'user_type', None) == 'ADMIN'
+        )
+        user_type = getattr(user, 'user_type', None)
+
+        if is_admin:
+            pass
+        elif user_type == 'INSTRUCTOR':
+            instructor_branch = _get_instructor_branch_safe(user)
+            if instructor_branch is None or _normalize_language(exam.language) != instructor_branch:
+                return Response(
+                    {'error': 'Sadece kendi branşınızdaki sınavları görüntüleyebilirsiniz.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+        elif user_type == 'STUDENT':
+            if not exam.is_published:
+                return Response(
+                    {'error': 'Bu sınav henüz yayında değil.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            has_active_assignment = StudentExamAssignment.objects.filter(
+                student=user,
+                exam=exam,
+                status__in=['BEKLIYOR', 'BASLATILDI'],
+            ).exists()
+            if not has_active_assignment:
+                return Response(
+                    {'error': 'Bu sınav için aktif atamanız bulunmamaktadır.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+        else:
+            return Response(
+                {'error': 'Bu işlem için yetkiniz yok.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         questions_qs = exam.questions.select_related('level').order_by('id')
 
         questions_data = []
@@ -1821,86 +1909,82 @@ class InstructorPendingSubmissionsView(APIView):
 
 # 3. HOCANIN TRUE/FALSE DEĞERLENDİRME VE DİNAMİK KUR ATLATMA/DÜŞÜRME API'Sİ
 class InstructorSubmitGradeView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsInstructorRole]
 
     def post(self, request):
         answer_id = request.data.get('answer_id')
         is_writing_successful = request.data.get('is_writing_successful')  # Boolean: True veya False
-        
+
         if answer_id is None or is_writing_successful is None:
-            return Response({"error": "answer_id ve is_writing_successful alanları zorunludur."}, status=status.HTTP_400_BAD_REQUEST)
-        
-        # Boolean kontrolünü garanti altına al (string "true"/"false" da gelebilir)
+            return Response(
+                {'error': 'answer_id ve is_writing_successful alanları zorunludur.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        instructor_branch = _get_instructor_branch_safe(request.user)
+        if instructor_branch is None:
+            return Response(
+                {'error': 'Eğitmen branşı bulunamadı.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         if isinstance(is_writing_successful, str):
             is_writing_successful = is_writing_successful.lower() in ('true', '1', 'yes')
-            
-        from .models import StudentAnswer
+
         try:
-            student_answer = StudentAnswer.objects.get(id=answer_id)
+            student_answer = StudentAnswer.objects.select_related('student', 'exam').get(id=answer_id)
         except StudentAnswer.DoesNotExist:
-            return Response({"error": "Cevap kaydı bulunamadı."}, status=status.HTTP_404_NOT_FOUND)
-            
-        # Yazma sorusunun is_correct alanını hocanın kararına göre güncelle
+            return Response({'error': 'Cevap kaydı bulunamadı.'}, status=status.HTTP_404_NOT_FOUND)
+
+        student = student_answer.student
+        exam = student_answer.exam
+        student_profile = StudentProfile.objects.filter(user=student).first()
+        student_lang = _normalize_language(student_profile.language) if student_profile else None
+        exam_lang = _normalize_language(exam.language)
+
+        if exam_lang != instructor_branch or student_lang != instructor_branch:
+            return Response(
+                {'error': 'Sadece kendi branşınızdaki sınav ve öğrencileri değerlendirebilirsiniz.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         student_answer.is_correct = bool(is_writing_successful)
         student_answer.score = 100.0 if is_writing_successful else 0.0
         student_answer.save()
-        
-        # DİNAMİK KUR HESAPLAMA MOTORU
-        student = student_answer.student
-        exam = student_answer.exam
-        
-        # Çoktan seçmeli soruları bul (text_answer'ı BOŞ olan veya NULL olan = şıklı sorular)
+
         from django.db.models import Q
         mc_answers = StudentAnswer.objects.filter(
             student=student, exam=exam
         ).filter(
             Q(text_answer__isnull=True) | Q(text_answer='')
         )
-        
+
         mc_total = mc_answers.count()
         mc_correct = mc_answers.filter(is_correct=True).count()
-        
-        # TOPLAM FORMÜL:
-        # Toplam Soru = MC soruları + 1 (Yazma sorusu)
-        # Toplam Doğru = MC doğruları + (Hoca Başarılı dediyse 1, değilse 0)
+
         total_questions = mc_total + 1
         total_correct = mc_correct + (1 if is_writing_successful else 0)
-        
-        # Başarı Oranı = (Toplam Doğru / Toplam Soru) * 100
         success_rate = round((total_correct / total_questions) * 100, 2) if total_questions > 0 else 0
-        
-        print(f"[GRADE_ENGINE] Öğrenci: {student.username}, Sınav: {exam.title}")
-        print(f"[GRADE_ENGINE] MC: {mc_correct}/{mc_total}, Yazma: {'Başarılı' if is_writing_successful else 'Başarısız'}")
-        print(f"[GRADE_ENGINE] Toplam: {total_correct}/{total_questions} = %{success_rate}")
-        
-        # TAHMİNİ SEVİYE: Sınavın hedef seviyesini veya öğrencinin mevcut profilindeki seviyeyi al
-        from accounts.models import StudentProfile
-        estimated_level = None
+
         if exam.level:
-            estimated_level = exam.level.ad  # Sınavın hedef seviyesi (Örn: B1)
+            estimated_level = exam.level.ad
+        elif student_profile and student_profile.level and student_profile.level != 'Belirlenmedi':
+            estimated_level = student_profile.level
         else:
-            try:
-                profile = StudentProfile.objects.get(user=student)
-                estimated_level = profile.level if profile.level and profile.level != 'Belirlenmedi' else 'A1'
-            except StudentProfile.DoesNotExist:
-                estimated_level = 'A1'
-        
+            estimated_level = 'A1'
+
         if not estimated_level:
             estimated_level = 'A1'
-        
-        # DOWNGRADE HARİTASI
+
         downgrade_map = {
             'C2': 'C1',
             'C1': 'B2',
             'B2': 'B1',
             'B1': 'A2',
             'A2': 'A1',
-            'A1': 'A1',  # A1'den daha aşağı düşülemez
+            'A1': 'A1',
         }
-        
-        # KUR ATAMA MANTIĞI:
-        # Başarı Oranı > %50 ise: Kesinleşmiş Seviye = Tahmini Seviye (kalır)
-        # Başarı Oranı <= %50 ise: Kesinleşmiş Seviye = Bir Alt Kura Düşer
+
         if success_rate > 50:
             new_level = estimated_level.upper()
             decision = 'KALIR'
@@ -1909,10 +1993,7 @@ class InstructorSubmitGradeView(APIView):
             new_level = downgrade_map.get(estimated_level.upper(), 'A1')
             decision = 'DÜŞER'
             is_passed = False
-        
-        print(f"[GRADE_ENGINE] Tahmini Seviye: {estimated_level}, Karar: {decision}, Kesinleşen Seviye: {new_level}")
-        
-        # RESMİ SINAV SONUCU (KARNE) KAYDI → StudentExamResult tablosuna mühürle
+
         from .models import StudentExamResult
         try:
             exam_result = StudentExamResult.objects.filter(user=student, exam=exam).first()
@@ -1920,46 +2001,38 @@ class InstructorSubmitGradeView(APIView):
                 exam_result.score = success_rate
                 exam_result.is_passed = is_passed
                 exam_result.save()
-                print(f"[GRADE_ENGINE] Sınav Sonucu GÜNCELLENDİ: %{success_rate}, Geçti: {is_passed}")
             else:
-                exam_result = StudentExamResult.objects.create(
+                StudentExamResult.objects.create(
                     user=student,
                     exam=exam,
                     score=success_rate,
-                    is_passed=is_passed
+                    is_passed=is_passed,
                 )
-                print(f"[GRADE_ENGINE] Sınav Sonucu OLUŞTURULDU: %{success_rate}, Geçti: {is_passed}")
-        except Exception as e:
-            print(f"[CRITICAL ERROR] Karne oluşturulamadı: {str(e)}")
-            import traceback
-            traceback.print_exc()
-            
-        # Öğrencinin profilini güncelle ve KESİNLEŞMİŞ seviyeyi kalıcı olarak kaydet
-        from accounts.models import StudentProfile
+        except Exception:
+            logger.exception('Sınav sonucu (karne) oluşturulurken hata oluştu.')
+
         try:
-            profile, created = StudentProfile.objects.get_or_create(user=student)
+            profile, _created = StudentProfile.objects.get_or_create(user=student)
             profile.level = new_level
             profile.save()
-            print(f"[SUCCESS] Öğrenci profili güncellendi. Yeni Seviye: {new_level}")
-        except Exception as profile_error:
-            print(f"[CRITICAL ERROR] Profil seviyesi güncellenirken hata oluştu: {str(profile_error)}")
+        except Exception:
+            logger.exception('Öğrenci profil seviyesi güncellenirken hata oluştu.')
             return Response(
-                {"error": f"Profil güncellenemedi: {str(profile_error)}"}, 
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                {'error': 'Profil güncellenirken beklenmeyen bir hata oluştu.'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
-            
-        return Response({
-            "status": "success",
-            "message": f"Değerlendirme tamamlandı. Öğrenci {decision.lower()} → {new_level}",
-            "is_writing_successful": is_writing_successful,
-            "is_passed": is_passed,
-            "mc_correct": mc_correct,
-            "mc_total": mc_total,
-            "total_correct": total_correct,
-            "total_questions": total_questions,
-            "success_rate": success_rate,
-            "estimated_level": estimated_level,
-            "decision": decision,
-            "assigned_level": new_level
-        }, status=status.HTTP_200_OK)
 
+        return Response({
+            'status': 'success',
+            'message': f'Değerlendirme tamamlandı. Öğrenci {decision.lower()} → {new_level}',
+            'is_writing_successful': is_writing_successful,
+            'is_passed': is_passed,
+            'mc_correct': mc_correct,
+            'mc_total': mc_total,
+            'total_correct': total_correct,
+            'total_questions': total_questions,
+            'success_rate': success_rate,
+            'estimated_level': estimated_level,
+            'decision': decision,
+            'assigned_level': new_level,
+        }, status=status.HTTP_200_OK)

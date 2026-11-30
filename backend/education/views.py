@@ -13,6 +13,7 @@ from .models import (
     MaterialCategory, StudentCertificate, StudentNote,
 )
 from accounts.models import StudentProfile, CustomUser
+from accounts.permissions import IsStudentRole
 from accounts.language_utils import (
     canonicalize_language,
     filter_profiles_by_language,
@@ -177,7 +178,7 @@ class StudentNoteView(APIView):
     GET ?material_id=X → Öğrencinin o materyale ait varsa notunu getirir.
     POST {material_id, note_text} → Notu kaydeder (varsa günceller, yoksa oluşturur).
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStudentRole]
 
     def get(self, request):
         material_id = request.query_params.get('material_id')

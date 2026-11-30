@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
 import { useSelector } from 'react-redux';
+import AdminSidebar from './AdminSidebar';
 import InstructorSidebar from '../instructor/InstructorSidebar';
+import { isAdminUser } from '../../utils/authRole';
 import {
   ClipboardList, Database, PlusCircle, Search,
   CheckCircle, Clock, X, AlertCircle, Eye, Zap, Upload, Music,
@@ -790,7 +792,7 @@ const ExamCenter = () => {
 
   return (
     <div className="flex min-h-[85vh] bg-slate-50 w-full relative z-10">
-      <InstructorSidebar />
+      {isAdminUser(authPayload) ? <AdminSidebar /> : <InstructorSidebar />}
       <main className="flex-1 p-8 lg:p-12 overflow-y-auto w-full relative">
         {toastMessage && (
           <div className="absolute top-8 right-8 z-50 animate-in slide-in-from-top-4 fade-in duration-300">
