@@ -19,6 +19,13 @@ class Announcement(models.Model):
         on_delete=models.CASCADE,
         related_name='announcements',
     )
+    target_student = models.ForeignKey(
+        'accounts.StudentProfile',
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name='personal_announcements',
+    )
     title = models.CharField(max_length=255)
     content = models.TextField()
     is_system_wide = models.BooleanField(default=False, db_index=True)

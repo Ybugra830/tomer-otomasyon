@@ -11,6 +11,7 @@ from accounts.selectors import (
 )
 from accounts.services import AccountNotFoundError, AccountServiceError, student_level_update
 from analytics.services import experiment_event_log_create
+from communications.services import create_personal_announcement
 
 from ..level_rules import get_student_level_status, normalize_student_level
 from ..models import (
@@ -358,6 +359,15 @@ def instructor_save_level_evaluation(*, instructor, student_id, payload):
         new_level=assigned_new_level,
         lock_row=False,
     )
+
+    if instructor_notes:
+        status_label = 'Geçti' if is_passed else 'Kaldı'
+        create_personal_announcement(
+            instructor=instructor,
+            student_profile=locked_profile,
+            title=f'Kur Değerlendirme Notu ({evaluated_level} - {status_label})',
+            content=instructor_notes,
+        )
 
     experiment_event_log_create(
         action_type='LEVEL_EVALUATION_SAVE',

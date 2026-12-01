@@ -81,3 +81,21 @@ def announcement_create_by_instructor(*, instructor_user, title, content):
         target_role='STUDENT',
         priority='normal',
     )
+
+
+@transaction.atomic
+def create_personal_announcement(instructor, student_profile, title, content):
+    """Belirli bir öğrenciye özel kişisel duyuru/değerlendirme bildirimi oluşturur."""
+    cleaned_title = str(title or '').strip()
+    cleaned_content = str(content or '').strip()
+    if not cleaned_title or not cleaned_content or student_profile is None:
+        return None
+    return Announcement.objects.create(
+        instructor=instructor,
+        target_student=student_profile,
+        title=cleaned_title,
+        content=cleaned_content,
+        is_system_wide=False,
+        target_role='STUDENT',
+        priority='normal',
+    )

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { api } from '../services/api';
 import { Loader2 } from 'lucide-react';
+import logo from '../assets/logo.png';
 
 export default function RegistrationPage() {
   const navigate = useNavigate();
@@ -77,8 +78,19 @@ export default function RegistrationPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-12 sm:px-6 lg:px-8">
-      <div className="sm:mx-auto sm:w-full sm:max-w-md">
-        <h2 className="mt-6 text-center text-3xl font-extrabold text-slate-900">
+      <div className="sm:mx-auto sm:w-full sm:max-w-md flex flex-col items-center">
+        <img
+          src={logo}
+          alt="LANGUAGE & EXAM CORE Logo"
+          className="h-16 w-16 object-contain rounded-full bg-white p-1 shadow-sm border border-slate-100 mb-3"
+        />
+        <p className="text-sm font-bold tracking-[0.14em] text-slate-900 text-center">
+          LANGUAGE &amp; EXAM CORE
+        </p>
+        <p className="text-xs font-light tracking-[0.14em] text-slate-500 mt-0.5 text-center">
+          Bütünleşik Dil &amp; Sınav Merkezi
+        </p>
+        <h2 className="mt-4 text-center text-3xl font-extrabold text-slate-900">
           Öğrenci Kayıt Formu
         </h2>
         <p className="mt-2 text-center text-sm text-slate-600">

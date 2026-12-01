@@ -355,8 +355,8 @@ const RegistrationForm = () => {
                             <Info className="w-6 h-6 text-red-700 flex-shrink-0 mt-0.5" />
                             <div>
                                 <h3 className="font-bold text-red-800 mb-2">Banka ve IBAN Bilgileri / Bank and IBAN Information</h3>
-                                <p className="text-sm text-red-900 mb-1"><strong>Banka:</strong> Ziraat Bankası - Turgut Özal Üniversitesi Şubesi</p>
-                                <p className="text-sm text-red-900 mb-1"><strong>Alıcı:</strong> T.C. Turgut Özal Üniversitesi TÖMER</p>
+                                <p className="text-sm text-red-900 mb-1"><strong>Banka:</strong> Ziraat Bankası - Merkez Şubesi</p>
+                                <p className="text-sm text-red-900 mb-1"><strong>Alıcı:</strong> LANGUAGE &amp; EXAM CORE - Bütünleşik Dil &amp; Sınav Merkezi</p>
                                 <div className="bg-white p-2 rounded border border-red-200 mt-2 font-mono text-center text-red-800 font-bold">
                                     TR12 3456 7890 1234 5678 9012 34
                                 </div>

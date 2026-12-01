@@ -1,6 +1,6 @@
 import React from 'react';
 import { Instagram, Facebook, Linkedin } from 'lucide-react';
-import logo from '../assets/DAİRESEL LOGO.png';
+import logo from '../assets/logo.png';
 
 export default function Footer() {
     return (
@@ -11,18 +11,18 @@ export default function Footer() {
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-y-10 gap-x-8 w-full max-w-4xl text-center mb-12 text-[15px]">
                     <div className="flex flex-col space-y-5">
                         <a href="#" className="hover:text-white transition-colors">Hakkımızda</a>
-                        <a href="#" className="hover:text-white transition-colors">TÖMER nedir?</a>
-                        <a href="#" className="hover:text-white transition-colors">Anlaşmalı kurumlar</a>
+                        <a href="#" className="hover:text-white transition-colors">Dil Programları</a>
+                        <a href="#" className="hover:text-white transition-colors">Anlaşmalı Kurumlar</a>
                     </div>
                     <div className="flex flex-col space-y-5">
-                        <a href="#" className="hover:text-white transition-colors">TÖMER Kayıt Formu</a>
-                        <a href="#" className="hover:text-white transition-colors">Kursiyerlik koşulları</a>
+                        <a href="#" className="hover:text-white transition-colors">Kayıt Formu</a>
+                        <a href="#" className="hover:text-white transition-colors">Kursiyerlik Koşulları</a>
                         <a href="#" className="hover:text-white transition-colors">Akreditasyon</a>
                     </div>
                     <div className="flex flex-col space-y-5">
-                        <a href="#" className="hover:text-white transition-colors">Bize ulaşın</a>
-                        <a href="#" className="hover:text-white transition-colors">Üniversitemiz</a>
-                        <a href="#" className="hover:text-white transition-colors">Çözüm merkezi</a>
+                        <a href="#" className="hover:text-white transition-colors">Bize Ulaşın</a>
+                        <a href="#" className="hover:text-white transition-colors">Sınav Merkezi</a>
+                        <a href="#" className="hover:text-white transition-colors">Çözüm Merkezi</a>
                     </div>
                 </div>
 
@@ -30,15 +30,15 @@ export default function Footer() {
                 <div className="mb-8">
                     <img
                         src={logo}
-                        alt="University Logo"
-                        className="w-[84px] h-[84px] object-contain mx-auto bg-white rounded-full p-1 shadow-lg"
+                        alt="LANGUAGE & EXAM CORE Logo"
+                        className="w-[84px] h-[84px] object-contain mx-auto bg-white rounded-full p-1.5 shadow-lg"
                     />
                 </div>
 
                 {/* Info Text */}
                 <div className="text-center text-[13px] text-gray-400 mb-8 max-w-3xl leading-relaxed">
-                    <p>Ankara Üniversitesi Beşevler 10. Yıl Yerleşkesi Ord. Prof. Dr. Şevket Aziz Kansu Binası 4. Kat 06560 Yenimahalle – ANKARA</p>
-                    <p className="mt-1">TÖMER, Ankara Üniversitesi'nin tescilli markasıdır &copy;2026</p>
+                    <p className="text-slate-200 font-semibold tracking-wider">LANGUAGE &amp; EXAM CORE</p>
+                    <p className="mt-1 font-light text-slate-400">Bütünleşik Dil &amp; Sınav Merkezi &copy; {new Date().getFullYear()} Tüm hakları saklıdır.</p>
                 </div>
 
                 {/* Social Icons */}

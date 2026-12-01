@@ -1,5 +1,5 @@
 import React from 'react';
-import logo from '../assets/DAİRESEL LOGO.png';
+import logo from '../assets/logo.png';
 
 export default function Header() {
     return (
@@ -12,14 +12,16 @@ export default function Header() {
                     <div className="flex items-center justify-center space-x-4">
                         <img
                             src={logo}
-                            alt="Turgut Özal University Logo"
-                            className="w-16 h-16 md:w-20 md:h-20 object-contain drop-shadow-md transform group-hover:scale-105 transition-transform duration-300 bg-white rounded-full p-1"
+                            alt="LANGUAGE & EXAM CORE Logo"
+                            className="w-16 h-16 md:w-20 md:h-20 object-contain drop-shadow-md transform group-hover:scale-105 transition-transform duration-300 bg-white rounded-full p-1.5"
                         />
                         <div className="flex flex-col items-start">
-                            <h1 className="text-2xl md:text-3xl font-bold tracking-wide bg-clip-text text-transparent bg-gradient-to-r from-white to-slate-300">
-                                Turgut Özal University
+                            <h1 className="text-xl md:text-2xl font-bold tracking-[0.12em] bg-clip-text text-transparent bg-gradient-to-r from-white to-slate-300">
+                                LANGUAGE &amp; EXAM CORE
                             </h1>
-                            <p className="text-xs text-blue-400 mt-1.5 uppercase tracking-[0.2em] font-medium opacity-90">Language Center (TÖMER)</p>
+                            <p className="text-xs text-sky-300/90 mt-1 tracking-[0.18em] font-light">
+                                Bütünleşik Dil &amp; Sınav Merkezi
+                            </p>
                         </div>
                     </div>
                 </div>

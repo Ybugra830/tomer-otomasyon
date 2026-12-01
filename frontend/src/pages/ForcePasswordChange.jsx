@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api';
-import logo from '../assets/DAİRESEL LOGO.png';
+import logo from '../assets/logo.png';
 import { ShieldAlert, KeyRound, ArrowRight } from 'lucide-react';
 
 export default function ForcePasswordChange() {
@@ -48,13 +48,13 @@ export default function ForcePasswordChange() {
       <header className="bg-slate-900 py-4 px-6 shadow-md z-20">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <img src={logo} alt="Turgut Özal University Logo" className="h-12 object-contain" />
+            <img src={logo} alt="LANGUAGE & EXAM CORE Logo" className="h-12 w-12 object-contain bg-white rounded-full p-1" />
             <div className="hidden md:block">
-              <h1 className="text-white font-bold text-lg leading-tight tracking-wide">
-                MALATYA TURGUT ÖZAL ÜNİVERSİTESİ
+              <h1 className="text-white font-bold text-lg leading-tight tracking-[0.12em]">
+                LANGUAGE &amp; EXAM CORE
               </h1>
-              <p className="text-blue-300 text-xs font-semibold uppercase tracking-wider">
-                Uzaktan Eğitim Sistemi
+              <p className="text-sky-300/90 text-xs font-light tracking-[0.16em]">
+                Bütünleşik Dil &amp; Sınav Merkezi
               </p>
             </div>
           </div>
@@ -138,7 +138,7 @@ export default function ForcePasswordChange() {
       <footer className="bg-slate-900 py-6 border-t border-slate-800">
         <div className="max-w-7xl mx-auto px-6 text-center">
           <p className="text-slate-400 text-sm">
-            &copy; {new Date().getFullYear()} Malatya Turgut Özal Üniversitesi. Tüm hakları saklıdır.
+            &copy; {new Date().getFullYear()} LANGUAGE &amp; EXAM CORE. Tüm hakları saklıdır.
           </p>
         </div>
       </footer>

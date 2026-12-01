@@ -104,6 +104,7 @@ class InstructorAnnouncementSerializer(serializers.ModelSerializer):
 
 class StudentAnnouncementSerializer(serializers.ModelSerializer):
     instructor_name = serializers.SerializerMethodField()
+    is_personal = serializers.SerializerMethodField()
     created_at = serializers.SerializerMethodField()
 
     class Meta:
@@ -114,6 +115,7 @@ class StudentAnnouncementSerializer(serializers.ModelSerializer):
             'content',
             'instructor_name',
             'is_system_wide',
+            'is_personal',
             'priority',
             'created_at',
         ]
@@ -125,6 +127,9 @@ class StudentAnnouncementSerializer(serializers.ModelSerializer):
             return 'Eğitmen'
         full_name = f'{obj.instructor.first_name} {obj.instructor.last_name}'.strip()
         return full_name or obj.instructor.username
+
+    def get_is_personal(self, obj):
+        return obj.target_student_id is not None
 
     def get_created_at(self, obj):
         return obj.created_at.strftime('%d %B %Y - %H:%M') if obj.created_at else '-'

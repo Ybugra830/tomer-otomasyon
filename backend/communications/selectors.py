@@ -1,7 +1,7 @@
 from django.db.models import Q
 
 from accounts.language_utils import get_student_language
-from accounts.selectors import instructor_ids_for_language
+from accounts.selectors import instructor_ids_for_language, student_profile_get
 
 from .models import Announcement
 
@@ -33,11 +33,11 @@ def announcement_get_for_admin(*, announcement_id):
 
 
 def announcement_list_for_instructor(*, user):
-    """Eğitmenin kendi duyurularını ve eğitmenlere yönelik sistem duyurularını döndürür."""
+    """Eğitmenin kendi genel duyurularını ve eğitmenlere yönelik sistem duyurularını döndürür."""
     return (
         Announcement.objects.filter(
-            Q(instructor=user, is_system_wide=False)
-            | Q(is_system_wide=True, target_role__in=['ALL', 'INSTRUCTOR'])
+            Q(instructor=user, is_system_wide=False, target_student__isnull=True)
+            | Q(is_system_wide=True, target_role__in=['ALL', 'INSTRUCTOR'], target_student__isnull=True)
         )
         .select_related('instructor')
         .order_by('-created_at')
@@ -46,17 +46,30 @@ def announcement_list_for_instructor(*, user):
 
 def announcement_list_for_student(*, user):
     """
-    Öğrencinin branşındaki eğitmen duyuruları ile öğrencilere/tüm sisteme yönelik
-    admin duyurularını modül sınırlarına uyarak döndürür.
+    Öğrencinin branşındaki genel eğitmen duyurularını, öğrencilere/tüm sisteme yönelik
+    admin duyurularını ve yalnızca giriş yapan öğrenciye özel kişisel notları döndürür.
     """
     student_canonical_lang = get_student_language(user)
-    query = Q(is_system_wide=True, target_role__in=['ALL', 'STUDENT'])
+    student_profile = student_profile_get(user=user)
+
+    query = Q(
+        is_system_wide=True,
+        target_role__in=['ALL', 'STUDENT'],
+        target_student__isnull=True,
+    )
 
     if student_canonical_lang:
         matching_instructor_ids = instructor_ids_for_language(
             canonical_language=student_canonical_lang
         )
-        query |= Q(is_system_wide=False, instructor_id__in=matching_instructor_ids)
+        query |= Q(
+            is_system_wide=False,
+            target_student__isnull=True,
+            instructor_id__in=matching_instructor_ids,
+        )
+
+    if student_profile is not None:
+        query |= Q(target_student=student_profile)
 
     return (
         Announcement.objects.filter(query)

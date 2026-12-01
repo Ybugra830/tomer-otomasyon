@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import logo from '../assets/DAİRESEL LOGO.png';
+import logo from '../assets/logo.png';
 import { useDispatch } from 'react-redux';
 import { login } from '../store/slices/authSlice';
 import { api, storeAuthTokens } from '../services/api';
@@ -133,9 +133,15 @@ export default function LoginPage() {
         <div className="flex flex-col items-center justify-center mb-8">
           <img
             src={logo}
-            alt="Turgut Özal University Logo"
-            className="h-20 object-contain drop-shadow-sm mb-2"
+            alt="LANGUAGE & EXAM CORE Logo"
+            className="h-20 w-20 object-contain drop-shadow-sm mb-3 rounded-full bg-white p-1 border border-slate-100"
           />
+          <p className="text-sm font-bold tracking-[0.14em] text-slate-900 text-center">
+            LANGUAGE &amp; EXAM CORE
+          </p>
+          <p className="text-xs font-light tracking-[0.14em] text-slate-500 mt-0.5 mb-3 text-center">
+            Bütünleşik Dil &amp; Sınav Merkezi
+          </p>
           <h2 className="text-xl font-bold tracking-tight text-slate-800 text-center">
             {activeTab === 'student' ? 'Öğrenci Bilgi Sistemi' : 'Eğitmen Bilgi Sistemi'}
           </h2>
@@ -209,7 +215,7 @@ export default function LoginPage() {
                   name="username"
                   value={formData.username}
                   onChange={handleInputChange}
-                  placeholder="ornek@ozal.edu.tr veya Sicil No"
+                  placeholder="ornek@kurum.edu.tr veya Sicil No"
                   className="w-full px-4 py-3 bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all"
                 />
               </div>

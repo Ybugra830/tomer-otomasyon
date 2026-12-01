@@ -514,7 +514,7 @@ const AddInstructor = () => {
                         onChange={handleChange}
                         required
                         className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent transition-all bg-slate-50"
-                        placeholder="ornek@ozal.edu.tr"
+                        placeholder="ornek@kurum.edu.tr"
                       />
                     </div>
                     <div>

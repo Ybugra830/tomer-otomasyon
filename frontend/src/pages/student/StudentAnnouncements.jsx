@@ -61,9 +61,16 @@ const StudentAnnouncements = () => {
                     <div className={`absolute -left-[41px] top-1 w-5 h-5 rounded-full ${colors[colorIdx]} border-4 border-slate-50 shadow-sm`}></div>
                     <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 hover:shadow-md transition-shadow">
                       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-                        <span className={`px-3 py-1 ${cardColors[colorIdx]} text-xs font-black rounded-md tracking-wider`}>
-                          [{ann.instructor_name} Hoca]
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`px-3 py-1 ${cardColors[colorIdx]} text-xs font-black rounded-md tracking-wider`}>
+                            [{ann.instructor_name} Hoca]
+                          </span>
+                          {ann.is_personal && (
+                            <span className="px-2.5 py-1 bg-amber-50 text-amber-700 border border-amber-200 text-xs font-semibold rounded-md">
+                              Kişisel Değerlendirme
+                            </span>
+                          )}
+                        </div>
                         <span className="flex items-center gap-1.5 text-xs font-medium text-slate-400">
                           <Clock className="w-3.5 h-3.5" />
                           {ann.created_at}
