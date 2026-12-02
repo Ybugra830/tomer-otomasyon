@@ -55,7 +55,7 @@ def static_exam_submit(*, student, exam_id, raw_answers, assignment_id=None):
     G2: Öğrencinin atanmış statik sınav cevaplarını atomik olarak kaydeder,
     atanmamış ve mükerrer gönderimleri engeller ve ExperimentEventLog kaydı düşer.
     """
-    exam = LevelExam.objects.filter(id=exam_id).first()
+    exam = LevelExam.objects.select_related('level').filter(id=exam_id).first()
     if exam is None:
         raise ExamNotFoundError('Sinav bulunamadi.')
 

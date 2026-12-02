@@ -1,6 +1,6 @@
 import logging
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
@@ -45,6 +45,33 @@ logger = logging.getLogger(__name__)
 
 class ApplicationRateThrottle(UserRateThrottle):
     scope = 'auth'
+
+
+# 0. SAĞLIK KONTROLÜ (HEALTH CHECK)
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+@throttle_classes([])
+def health_check(request):
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT 1')
+            cursor.fetchone()
+    except Exception:
+        logger.exception('Health check veritabanı bağlantı hatası.')
+        response = Response(
+            {'status': 'error', 'database': 'error'},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+        response['Cache-Control'] = 'no-store'
+        return response
+
+    response = Response(
+        {'status': 'ok', 'database': 'ok'},
+        status=status.HTTP_200_OK,
+    )
+    response['Cache-Control'] = 'no-store'
+    return response
 
 
 # 1. REFERANS VERİLERİ (SADECE OKUMA - GET)

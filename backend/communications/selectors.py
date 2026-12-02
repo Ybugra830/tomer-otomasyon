@@ -1,6 +1,6 @@
 from django.db.models import Q
 
-from accounts.language_utils import get_student_language
+from accounts.language_utils import canonicalize_language
 from accounts.selectors import instructor_ids_for_language, student_profile_get
 
 from .models import Announcement
@@ -49,8 +49,12 @@ def announcement_list_for_student(*, user):
     Öğrencinin branşındaki genel eğitmen duyurularını, öğrencilere/tüm sisteme yönelik
     admin duyurularını ve yalnızca giriş yapan öğrenciye özel kişisel notları döndürür.
     """
-    student_canonical_lang = get_student_language(user)
     student_profile = student_profile_get(user=user)
+    student_canonical_lang = (
+        canonicalize_language(student_profile.language)
+        if student_profile is not None
+        else ''
+    )
 
     query = Q(
         is_system_wide=True,

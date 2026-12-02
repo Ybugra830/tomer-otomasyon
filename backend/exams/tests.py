@@ -1688,3 +1688,189 @@ class FullCycleAndPublishFilterRegressionTests(TestCase):
             format='json',
         )
         self.assertEqual(resp.status_code, 400)
+
+
+class QuestionAudioCleanupTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.level = Seviye.objects.create(ad='B1')
+        cls.admin = CustomUser.objects.create_user(
+            username='audio-cleanup-admin',
+            password='test-pass',
+            user_type='ADMIN',
+            is_staff=True,
+        )
+
+    def setUp(self):
+        import tempfile
+        from django.test import override_settings
+
+        self._temp_dir = tempfile.TemporaryDirectory()
+        self._override = override_settings(MEDIA_ROOT=self._temp_dir.name)
+        self._override.enable()
+        self.addCleanup(self._override.disable)
+        self.addCleanup(self._temp_dir.cleanup)
+        self.client = APIClient()
+
+    def test_deleting_question_removes_audio_file_on_commit(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        audio = SimpleUploadedFile('sample.mp3', b'ID3-fake-mp3-content', content_type='audio/mpeg')
+        question = Question.objects.create(
+            level=self.level,
+            language='turkce',
+            question_type='LISTENING',
+            text='Dinleme sorusu',
+            option_a='A',
+            option_b='B',
+            option_c='C',
+            option_d='D',
+            correct_answer='A',
+            audio_file=audio,
+        )
+        file_name = question.audio_file.name
+        storage = question.audio_file.storage
+        self.assertTrue(storage.exists(file_name))
+
+        self.client.force_authenticate(self.admin)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.delete(f'/api/exams/admin/questions/{question.id}/')
+
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Question.objects.filter(id=question.id).exists())
+        self.assertFalse(storage.exists(file_name))
+
+    def test_updating_question_audio_removes_old_file_and_keeps_new_file(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        old_audio = SimpleUploadedFile('old.mp3', b'old-audio-bytes', content_type='audio/mpeg')
+        question = Question.objects.create(
+            level=self.level,
+            language='turkce',
+            question_type='LISTENING',
+            text='Güncellenecek dinleme sorusu',
+            option_a='A',
+            option_b='B',
+            option_c='C',
+            option_d='D',
+            correct_answer='A',
+            audio_file=old_audio,
+        )
+        old_name = question.audio_file.name
+        storage = question.audio_file.storage
+        self.assertTrue(storage.exists(old_name))
+
+        new_audio = SimpleUploadedFile('new.mp3', b'new-audio-bytes', content_type='audio/mpeg')
+        with self.captureOnCommitCallbacks(execute=True):
+            question.audio_file = new_audio
+            question.save()
+
+        new_name = question.audio_file.name
+        self.assertNotEqual(old_name, new_name)
+        self.assertFalse(storage.exists(old_name))
+        self.assertTrue(storage.exists(new_name))
+
+    def test_rolled_back_delete_preserves_audio_file(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.db import transaction
+
+        audio = SimpleUploadedFile('keep.mp3', b'keep-audio-bytes', content_type='audio/mpeg')
+        question = Question.objects.create(
+            level=self.level,
+            language='turkce',
+            question_type='LISTENING',
+            text='Rollback testi sorusu',
+            option_a='A',
+            option_b='B',
+            option_c='C',
+            option_d='D',
+            correct_answer='A',
+            audio_file=audio,
+        )
+        file_name = question.audio_file.name
+        storage = question.audio_file.storage
+
+        try:
+            with self.captureOnCommitCallbacks(execute=True):
+                with transaction.atomic():
+                    question.delete()
+                    raise RuntimeError('Simulated failure')
+        except RuntimeError:
+            pass
+
+        self.assertTrue(storage.exists(file_name))
+
+
+class CrossStudentIDORAndOwnershipSecurityTests(TestCase):
+    def setUp(self):
+        from accounts.models import StudentProfile
+
+        self.client = APIClient()
+        self.level_a1 = Seviye.objects.create(ad='A1')
+        self.student_a = CustomUser.objects.create_user(
+            username='idor-student-a',
+            password='Password123!',
+            user_type='STUDENT',
+            is_active=True,
+        )
+        self.student_b = CustomUser.objects.create_user(
+            username='idor-student-b',
+            password='Password123!',
+            user_type='STUDENT',
+            is_active=True,
+        )
+        StudentProfile.objects.filter(user=self.student_a).update(
+            language='turkce', level='A1', is_approved=True, approval_status='ONAYLANDI'
+        )
+        StudentProfile.objects.filter(user=self.student_b).update(
+            language='turkce', level='A1', is_approved=True, approval_status='ONAYLANDI'
+        )
+        self.exam = LevelExam.objects.create(
+            title='IDOR Test Sınavı',
+            exam_type='PLACEMENT',
+            language='turkce',
+            level=self.level_a1,
+            is_published=True,
+            total_questions=1,
+        )
+        self.question = Question.objects.create(
+            level=self.level_a1,
+            language='turkce',
+            question_type='GRAMMAR',
+            text='IDOR Soru 1',
+            option_a='A',
+            option_b='B',
+            option_c='C',
+            option_d='D',
+            correct_answer='A',
+        )
+        self.exam.questions.add(self.question)
+
+    def test_student_cannot_submit_other_student_assignment_or_read_other_student_session_result(self):
+        assignment_b = StudentExamAssignment.objects.create(
+            student=self.student_b,
+            exam=self.exam,
+            status='BEKLIYOR',
+        )
+        session_b = StudentExamSession.objects.create(
+            student=self.student_b,
+            exam=self.exam,
+            current_level=self.level_a1,
+            is_completed=True,
+        )
+
+        self.client.force_authenticate(self.student_a)
+
+        # 1. Öğrenci A, Öğrenci B'nin assignment_id'si ile sınav gönderemez
+        submit_resp = self.client.post(
+            f'/api/exams/submit-static-exam/{self.exam.id}/{assignment_b.id}/',
+            {'answers': [{'question_id': self.question.id, 'selected_option': 'A'}]},
+            format='json',
+        )
+        self.assertIn(submit_resp.status_code, (403, 404))
+        assignment_b.refresh_from_db()
+        self.assertEqual(assignment_b.status, 'BEKLIYOR')
+
+        # 2. Öğrenci A, Öğrenci B'nin uyarlanabilir sınav sonucunu okuyamaz
+        result_resp = self.client.get(f'/api/exams/result/{session_b.id}/')
+        self.assertIn(result_resp.status_code, (403, 404))

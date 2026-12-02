@@ -687,3 +687,37 @@ class StudentAuthRegistrationAndDashboardRegressionTests(TestCase):
         del_resp = self.client.post('/api/token/refresh/', {'refresh': rt_deleted_str}, format='json')
         self.assertEqual(del_resp.status_code, 401)
         self.assertEqual(del_resp.data.get('code'), 'token_not_valid')
+
+    def test_duplicate_student_registration_missing_fields_and_default_throttle_flag(self):
+        from django.conf import settings as django_settings
+        from django.core.cache import cache
+
+        cache.clear()
+        self.assertFalse(django_settings.LOAD_TEST_DISABLE_THROTTLE)
+        self.assertGreater(len(django_settings.REST_FRAMEWORK.get('DEFAULT_THROTTLE_CLASSES', ())), 0)
+
+        # 1. Zorunlu alan eksikliğinde 400
+        missing_resp = self.client.post(
+            '/api/accounts/register/student/',
+            {'firstName': 'Eksik', 'lastName': 'Aday'},
+            format='json',
+        )
+        self.assertEqual(missing_resp.status_code, 400)
+
+        # 2. İlk geçerli kayıt 201
+        payload = {
+            'identityNo': '99887766554',
+            'firstName': 'Sentetik',
+            'lastName': 'Aday',
+            'email': 'sentetik.dup@example.com',
+            'phone': '05551112233',
+            'password': 'StrongPassword123!',
+            'language': 'turkce',
+            'level': 'A1',
+        }
+        first_resp = self.client.post('/api/accounts/register/student/', payload, format='json')
+        self.assertEqual(first_resp.status_code, 201)
+
+        # 3. Aynı kimlik numarası ile mükerrer kayıt 400
+        dup_resp = self.client.post('/api/accounts/register/student/', payload, format='json')
+        self.assertEqual(dup_resp.status_code, 400)

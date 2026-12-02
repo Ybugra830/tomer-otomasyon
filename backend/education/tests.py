@@ -498,3 +498,54 @@ class Phase3EducationPerformanceAndEventLogTests(APITestCase):
         self.assertIsNotNone(log)
         self.assertTrue(log.is_success)
         self.assertEqual(log.metadata.get('level'), 'B1')
+
+    def test_student_cannot_complete_other_student_task_and_cannot_see_other_language_materials(self):
+        from education.models import CourseMaterial
+
+        other_student = CustomUser.objects.create_user(
+            username='edu-idor-other-student',
+            password='Password123!',
+            user_type='STUDENT',
+            is_active=True,
+        )
+        other_student.student_profile.language = 'ingilizce'
+        other_student.student_profile.level = 'A1'
+        other_student.student_profile.is_approved = True
+        other_student.student_profile.approval_status = 'ONAYLANDI'
+        other_student.student_profile.save()
+
+        other_task = InstructorTask.objects.create(
+            instructor=self.instructor,
+            student=other_student,
+            title='Başka Öğrencinin Görevi',
+            task_type='Gramer',
+            is_completed=False,
+        )
+        CourseMaterial.objects.create(
+            title='Almanca İzole Materyal',
+            category=self.category,
+            language='almanca',
+            level='A1',
+            file=SimpleUploadedFile('de.pdf', b'%PDF-1.4 de', content_type='application/pdf'),
+        )
+
+        # 1. Öğrenci başka öğrencinin görevini PATCH ile tamamlayamaz
+        self.client.force_authenticate(self.student)
+        patch_resp = self.client.patch(
+            '/api/education/student/tasks/',
+            {'task_id': other_task.id, 'is_completed': True},
+            format='json',
+        )
+        self.assertIn(patch_resp.status_code, (status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND))
+        other_task.refresh_from_db()
+        self.assertFalse(other_task.is_completed)
+
+        # 2. İngilizce öğrencisi Almanca materyali göremez
+        mat_resp = self.client.get('/api/education/materials/')
+        self.assertEqual(mat_resp.status_code, status.HTTP_200_OK)
+        all_titles = [
+            item['title']
+            for items in mat_resp.data.values()
+            for item in items
+        ]
+        self.assertNotIn('Almanca İzole Materyal', all_titles)

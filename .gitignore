@@ -1,5 +1,6 @@
 # Backend (Django) Görmezden Gelinecekler
 backend/venv/
+backend/staticfiles/
 backend/__pycache__/
 *.sqlite3
 .env

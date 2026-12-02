@@ -290,3 +290,26 @@ class AdminSingleSourceAndPaginationTests(TestCase):
                 is_success=True,
             ).exists()
         )
+
+
+class HealthCheckApiTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+
+    def test_health_endpoint_allows_anonymous_and_returns_ok(self):
+        response = self.client.get('/api/health/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, {'status': 'ok', 'database': 'ok'})
+        self.assertIn('no-store', response['Cache-Control'])
+
+    def test_health_endpoint_returns_503_when_database_fails(self):
+        from unittest.mock import patch
+
+        with patch('api.views.connection.cursor', side_effect=Exception('DB down')):
+            with self.assertLogs('api.views', level='ERROR'):
+                response = self.client.get('/api/health/')
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.data, {'status': 'error', 'database': 'error'})
+        self.assertIn('no-store', response['Cache-Control'])

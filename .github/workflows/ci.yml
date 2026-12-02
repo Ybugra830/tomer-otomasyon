@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    name: Backend (Django + PostgreSQL)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: tomer_ci_db
+          POSTGRES_USER: tomer_ci_user
+          POSTGRES_PASSWORD: tomer_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      SECRET_KEY: ci-strong-random-secret-key-with-more-than-fifty-characters-9876543210
+      DEBUG: "False"
+      ALLOWED_HOSTS: "localhost,127.0.0.1,example.com"
+      CSRF_TRUSTED_ORIGINS: "https://example.com"
+      DB_NAME: tomer_ci_db
+      DB_USER: tomer_ci_user
+      DB_PASSWORD: tomer_ci_password
+      DB_HOST: localhost
+      DB_PORT: "5432"
+      USE_AZURE_STORAGE: "False"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt
+
+      - name: Run Django deploy security checks
+        working-directory: backend
+        env:
+          SECURE_SSL_REDIRECT: "True"
+        run: python manage.py check --deploy
+
+      - name: Apply database migrations
+        working-directory: backend
+        env:
+          SECURE_SSL_REDIRECT: "False"
+        run: python manage.py migrate --noinput
+
+      - name: Collect static files
+        working-directory: backend
+        env:
+          SECURE_SSL_REDIRECT: "False"
+        run: python manage.py collectstatic --noinput
+
+      - name: Run Django test suite
+        working-directory: backend
+        env:
+          SECURE_SSL_REDIRECT: "False"
+        run: python manage.py test
+
+  frontend:
+    name: Frontend (Vite Build)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build frontend bundle
+        working-directory: frontend
+        env:
+          VITE_API_BASE_URL: https://api.example.com/api/
+        run: npm run build

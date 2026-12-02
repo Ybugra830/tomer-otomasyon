@@ -38,6 +38,20 @@ if not SECRET_KEY:
     raise ImproperlyConfigured('SECRET_KEY ortam değişkeni tanımlanmalıdır.')
 
 ALLOWED_HOSTS = _get_list_env('ALLOWED_HOSTS', '127.0.0.1,localhost')
+CSRF_TRUSTED_ORIGINS = _get_list_env('CSRF_TRUSTED_ORIGINS', '')
+
+if not DEBUG:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_SSL_REDIRECT = _get_bool_env('SECURE_SSL_REDIRECT', default=True)
+    SECURE_REDIRECT_EXEMPT = [r'^api/health/?$']
+    SECURE_HSTS_SECONDS = int(os.getenv('SECURE_HSTS_SECONDS', '31536000'))
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = _get_bool_env(
+        'SECURE_HSTS_INCLUDE_SUBDOMAINS',
+        default=True,
+    )
+    SECURE_CONTENT_TYPE_NOSNIFF = True
 
 
 # Application definition
@@ -64,6 +78,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -151,15 +166,68 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/6.0/howto/static-files/
 
-STATIC_URL = 'static/'
+STATIC_URL = '/static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+
 CORS_ALLOWED_ORIGINS = _get_list_env(
     'CORS_ALLOWED_ORIGINS',
     'http://localhost:5173,http://127.0.0.1:5173',
 )
 
+USE_AZURE_STORAGE = _get_bool_env('USE_AZURE_STORAGE', default=False)
+
+STORAGES = {
+    'default': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+    },
+    'staticfiles': {
+        'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage',
+    },
+}
+
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
+if USE_AZURE_STORAGE:
+    AZURE_ACCOUNT_NAME = os.getenv('AZURE_ACCOUNT_NAME', '').strip()
+    AZURE_ACCOUNT_KEY = os.getenv('AZURE_ACCOUNT_KEY', '').strip()
+    AZURE_CONTAINER = os.getenv('AZURE_CONTAINER', 'media').strip() or 'media'
+    AZURE_CUSTOM_DOMAIN = os.getenv('AZURE_CUSTOM_DOMAIN', '').strip()
+
+    if not AZURE_ACCOUNT_NAME or not AZURE_ACCOUNT_KEY:
+        raise ImproperlyConfigured(
+            'USE_AZURE_STORAGE=True iken AZURE_ACCOUNT_NAME ve AZURE_ACCOUNT_KEY tanımlanmalıdır.'
+        )
+
+    _azure_storage_options = {
+        'account_name': AZURE_ACCOUNT_NAME,
+        'account_key': AZURE_ACCOUNT_KEY,
+        'azure_container': AZURE_CONTAINER,
+        'overwrite_files': False,
+    }
+    if AZURE_CUSTOM_DOMAIN:
+        _azure_storage_options['custom_domain'] = AZURE_CUSTOM_DOMAIN
+        MEDIA_URL = f'https://{AZURE_CUSTOM_DOMAIN}/{AZURE_CONTAINER}/'
+    else:
+        MEDIA_URL = f'https://{AZURE_ACCOUNT_NAME}.blob.core.windows.net/{AZURE_CONTAINER}/'
+
+    STORAGES['default'] = {
+        'BACKEND': 'storages.backends.azure_storage.AzureStorage',
+        'OPTIONS': _azure_storage_options,
+    }
+
+
+LOAD_TEST_DISABLE_THROTTLE = _get_bool_env('LOAD_TEST_DISABLE_THROTTLE', default=False)
+
+_default_throttle_classes = (
+    ()
+    if LOAD_TEST_DISABLE_THROTTLE
+    else (
+        'rest_framework.throttling.AnonRateThrottle',
+        'rest_framework.throttling.UserRateThrottle',
+        'rest_framework.throttling.ScopedRateThrottle',
+    )
+)
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
@@ -168,11 +236,7 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
     ),
-    'DEFAULT_THROTTLE_CLASSES': (
-        'rest_framework.throttling.AnonRateThrottle',
-        'rest_framework.throttling.UserRateThrottle',
-        'rest_framework.throttling.ScopedRateThrottle',
-    ),
+    'DEFAULT_THROTTLE_CLASSES': _default_throttle_classes,
     'DEFAULT_THROTTLE_RATES': {
         'anon': '60/min',
         'user': '300/min',

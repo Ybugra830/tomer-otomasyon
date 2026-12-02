@@ -2,6 +2,9 @@ from django.urls import path
 from . import views
 
 urlpatterns = [
+    # Sağlık Kontrolü
+    path('health/', views.health_check, name='health-check'),
+
     # Get İstekleri (Listeleme)
     path('uyruklar/', views.getUyruklar, name='uyruklar'),
     path('diller/', views.getDiller, name='diller'),
