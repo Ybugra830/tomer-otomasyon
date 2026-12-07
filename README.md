@@ -324,6 +324,7 @@ Ayrıntılı uç bazlı analiz ve temizlik doğrulaması: [`docs/faz5-yuk-testi-
 - [`docs/tam-sistem-test-raporu.md`](docs/tam-sistem-test-raporu.md) — Türkçe, İngilizce, Almanca A1→C2 Tam Sistem E2E Test Raporu
 - [`docs/tomer-moduler-monolit-ozeti.pdf`](docs/tomer-moduler-monolit-ozeti.pdf) — Modüler Monolit Mimari Özeti (PDF)
 - [`docs/TOMER_Gelistirme_Sureci_Sunumu.pptx`](docs/TOMER_Gelistirme_Sureci_Sunumu.pptx) — Geliştirme Süreci Sunumu
+- [`docs/LANGUAGE-EXAM-CORE-Sunum-15dk.pptx`](docs/LANGUAGE-EXAM-CORE-Sunum-15dk.pptx) — 15 Dakikalık 2 Konuşmacılı Proje Sunumu (15 Slayt + Konuşmacı Notları)
 
 ### Mimari Karar Kayıtları (`docs/adr/`)
 - [`001-modular-monolith-and-service-layer.md`](docs/adr/001-modular-monolith-and-service-layer.md)
