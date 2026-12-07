@@ -22,7 +22,15 @@ const StudentSidebar = () => {
   const { user, isAuthenticated } = useAuth();
   const kisiselBilgiler = useSelector((state) => state.student.kisiselBilgiler);
 
-  const studentName = kisiselBilgiler?.adSoyad || localStorage.getItem('studentName') || 'Öğrenci';
+  const authUser = user?.user || user;
+  const studentName =
+    (authUser?.first_name && authUser?.last_name
+      ? `${authUser.first_name} ${authUser.last_name}`.trim()
+      : null) ||
+    (authUser?.ad && authUser?.soyad ? `${authUser.ad} ${authUser.soyad}`.trim() : null) ||
+    kisiselBilgiler?.adSoyad ||
+    localStorage.getItem('studentName') ||
+    'Öğrenci';
   const isActiveUser = localStorage.getItem('is_active') === 'true';
   const isStudentRole = isAuthenticated && getEffectiveUserRole(user) === 'STUDENT';
 
@@ -42,31 +50,37 @@ const StudentSidebar = () => {
   };
 
   const [hasNewAnnouncement, setHasNewAnnouncement] = React.useState(false);
+  const [pendingTaskCount, setPendingTaskCount] = React.useState(0);
 
   React.useEffect(() => {
     if (!isActiveUser || !isStudentRole) return;
-    const fetchUnread = async () => {
+    const fetchSidebarBadges = async () => {
       try {
         const token = localStorage.getItem('access_token');
         if (!token) return;
-        const res = await api.get('communications/student/announcements/unread/');
+        const [unreadRes, tasksRes] = await Promise.allSettled([
+          api.get('communications/student/announcements/unread/'),
+          api.get('education/student/tasks/'),
+        ]);
 
-        const latestId = res.data.latest_id;
-        const lastRead = parseInt(localStorage.getItem('last_read_announcement_id') || '0', 10);
+        if (unreadRes.status === 'fulfilled') {
+          const latestId = unreadRes.value.data.latest_id;
+          const lastRead = parseInt(localStorage.getItem('last_read_announcement_id') || '0', 10);
+          setHasNewAnnouncement(latestId > lastRead);
+        }
 
-        if (latestId > lastRead) {
-          setHasNewAnnouncement(true);
-        } else {
-          setHasNewAnnouncement(false);
+        if (tasksRes.status === 'fulfilled' && Array.isArray(tasksRes.value.data)) {
+          const pending = tasksRes.value.data.filter((t) => !t.is_completed).length;
+          setPendingTaskCount(pending);
         }
       } catch (err) {
         // 403 hatasının global akışı kilitlemesini engelleyen zırh:
-        console.warn("Sidebar unread API returns 403, bypassed safely.");
+        console.warn("Sidebar badge API returned error, bypassed safely.");
       }
     };
 
-    fetchUnread();
-    const interval = setInterval(fetchUnread, 30000); // 30 sn
+    fetchSidebarBadges();
+    const interval = setInterval(fetchSidebarBadges, 30000); // 30 sn
     return () => clearInterval(interval);
   }, [isActiveUser, isStudentRole, location.pathname]);
 
@@ -105,9 +119,11 @@ const StudentSidebar = () => {
                 <Target className={getIconClass('/egitmen-gorevleri')} />
                 Eğitmen Görevleri
               </div>
-              <span className="px-2 py-0.5 text-[10px] font-bold bg-rose-100 text-rose-600 rounded-full flex items-center shadow-sm">
-                1 Yeni
-              </span>
+              {pendingTaskCount > 0 && (
+                <span className="px-2 py-0.5 text-[10px] font-bold bg-rose-100 text-rose-600 rounded-full flex items-center shadow-sm">
+                  {pendingTaskCount} Yeni
+                </span>
+              )}
             </button>
             <button onClick={() => navigate('/duyurular')} className={`${getNavClass('/duyurular')} justify-between`}>
               <div className="flex items-center gap-3">

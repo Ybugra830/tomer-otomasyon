@@ -19,6 +19,15 @@ const StudentDashboard = () => {
   const [dashboardError, setDashboardError] = useState('');
   const restoredProfile = user?.profile;
   const realLevel = restoredProfile?.kesinSeviye?.toUpperCase() || '';
+  const levelProgressMap = {
+    A1: 17,
+    A2: 33,
+    B1: 50,
+    B2: 67,
+    C1: 83,
+    C2: 100,
+  };
+  const progressPercent = levelProgressMap[realLevel] ?? 0;
 
   useEffect(() => {
     // AuthProvider profil yüklemesini tamamlamadan dashboard isteği gönderme.
@@ -83,10 +92,10 @@ const StudentDashboard = () => {
             <div className="bg-slate-50 rounded-xl p-5 border border-slate-100 flex flex-col justify-center">
               <div className="flex justify-between items-end mb-2">
                 <span className="text-sm font-semibold text-slate-600">Genel İlerleme</span>
-                <span className="text-xl font-bold text-indigo-600">%25</span>
+                <span className="text-xl font-bold text-indigo-600">%{progressPercent}</span>
               </div>
               <div className="w-full bg-slate-200 rounded-full h-2.5 mb-4">
-                <div className="bg-indigo-600 h-2.5 rounded-full" style={{ width: '25%' }}></div>
+                <div className="bg-indigo-600 h-2.5 rounded-full transition-all" style={{ width: `${progressPercent}%` }}></div>
               </div>
               <div className="flex justify-between items-center text-sm mt-1">
                 <span className="text-slate-500">Mevcut Seviye:</span>

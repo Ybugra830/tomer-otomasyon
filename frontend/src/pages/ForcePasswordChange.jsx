@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../services/api';
-import logo from '../assets/logo.png';
 import { ShieldAlert, KeyRound, ArrowRight } from 'lucide-react';
 
 export default function ForcePasswordChange() {
@@ -42,28 +41,8 @@ export default function ForcePasswordChange() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
-
-      {/* Header */}
-      <header className="bg-slate-900 py-4 px-6 shadow-md z-20">
-        <div className="max-w-7xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <img src={logo} alt="LANGUAGE & EXAM CORE Logo" className="h-12 w-12 object-contain bg-white rounded-full p-1" />
-            <div className="hidden md:block">
-              <h1 className="text-white font-bold text-lg leading-tight tracking-[0.12em]">
-                LANGUAGE &amp; EXAM CORE
-              </h1>
-              <p className="text-sky-300/90 text-xs font-light tracking-[0.16em]">
-                Bütünleşik Dil &amp; Sınav Merkezi
-              </p>
-            </div>
-          </div>
-        </div>
-      </header>
-
-      {/* Main Content */}
-      <main className="flex-grow flex items-center justify-center p-4">
-        <div className="w-full max-w-md bg-white border border-slate-200 shadow-[0_8px_30px_rgb(0,0,0,0.08)] rounded-xl overflow-hidden relative z-10 mx-auto">
+    <div className="w-full flex items-center justify-center py-8 px-4 font-sans">
+      <div className="w-full max-w-md bg-white border border-slate-200 shadow-[0_8px_30px_rgb(0,0,0,0.08)] rounded-xl overflow-hidden relative z-10 mx-auto">
           <div className="h-2 w-full bg-gradient-to-r from-rose-600 to-slate-900"></div>
 
           <div className="p-8">
@@ -132,17 +111,6 @@ export default function ForcePasswordChange() {
             </form>
           </div>
         </div>
-      </main>
-
-      {/* Footer */}
-      <footer className="bg-slate-900 py-6 border-t border-slate-800">
-        <div className="max-w-7xl mx-auto px-6 text-center">
-          <p className="text-slate-400 text-sm">
-            &copy; {new Date().getFullYear()} LANGUAGE &amp; EXAM CORE. Tüm hakları saklıdır.
-          </p>
-        </div>
-      </footer>
-
     </div>
   );
 }

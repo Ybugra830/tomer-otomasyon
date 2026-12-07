@@ -1,22 +1,30 @@
-# Backend (Django) Görmezden Gelinecekler
+# Backend (Django / Python)
+.venv/
+venv/
 backend/venv/
 backend/staticfiles/
-backend/__pycache__/
+__pycache__/
+*.py[cod]
+*$py.class
 *.sqlite3
-.env
+.coverage
+htmlcov/
+.pytest_cache/
+*.log
 
-# Frontend (React) Görmezden Gelinecekler
+# Ortam Degiskenleri (yalnizca .env.example ornekleri takip edilir)
+.env
+.env.*
+!.env.example
+!backend/.env.example
+!frontend/.env.example
+
+# Frontend (React / Vite)
 frontend/node_modules/
 frontend/dist/
 
-# Medya ve Cache Gizliliği
-/backend/media/
-media/
-__pycache__/
-
-# Medya ve Cache Gizliliği
+# Medya ve Gecici Dosya Gizliligi
 /backend/media/
 /backend/kimlik_dosyalari/
 /backend/indirim_belgeleri/
 media/
-__pycache__/
