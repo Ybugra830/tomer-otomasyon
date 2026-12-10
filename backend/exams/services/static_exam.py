@@ -1,19 +1,25 @@
 import logging
 
 from django.db import transaction
+from django.utils import timezone
 
 from accounts.selectors import student_profile_get
 from accounts.services import AccountNotFoundError, AccountServiceError, student_level_update
 from analytics.services import experiment_event_log_create
 
-from ..level_rules import normalize_student_level
+from ..level_rules import is_score_passing, normalize_student_level
 from ..models import LevelExam, StudentAnswer, StudentExamAssignment, StudentExamResult
 from ..selectors import MODULE_ORDER
-from .exceptions import ExamNotFoundError, ExamServiceError
+from .exceptions import ExamNotFoundError, ExamPermissionError, ExamServiceError
 
 
 # Mevcut testlerin `assertLogs('exams.views', level='INFO')` beklentisiyle uyumludur.
 logger = logging.getLogger('exams.views')
+
+
+def _is_writing_question(exam, question):
+    module = exam.exam_type if exam.exam_type in MODULE_ORDER else question.question_type
+    return module == 'WRITING' or not question.correct_answer
 
 
 def _parse_static_exam_answers(raw_answers):
@@ -59,10 +65,18 @@ def static_exam_submit(*, student, exam_id, raw_answers, assignment_id=None):
     if exam is None:
         raise ExamNotFoundError('Sinav bulunamadi.')
 
+    if not exam.is_published:
+        raise ExamPermissionError('Bu sınav yayında olmadığı için gönderim yapılamaz.')
+
     normalized_answers = _parse_static_exam_answers(raw_answers)
 
+    all_exam_questions = list(exam.questions.select_related('level').order_by('id'))
+    total_exam_mc = sum(
+        1 for q in all_exam_questions if not _is_writing_question(exam, q)
+    )
+
     question_ids = list(normalized_answers)
-    questions_by_id = exam.questions.in_bulk(question_ids)
+    questions_by_id = {q.id: q for q in all_exam_questions if q.id in question_ids}
     missing_question_ids = sorted(set(question_ids) - set(questions_by_id))
     if missing_question_ids:
         raise ExamServiceError(
@@ -157,17 +171,19 @@ def static_exam_submit(*, student, exam_id, raw_answers, assignment_id=None):
                 'created' if created else 'updated',
             )
 
-    score = None
-    if total_multiple_choice > 0:
-        score = round((correct_multiple_choice / total_multiple_choice) * 100, 2)
+    if total_exam_mc > 0:
+        score = round((correct_multiple_choice / total_exam_mc) * 100, 2)
+    else:
+        score = None
 
     assignment.status = 'TAMAMLANDI'
     assignment.achieved_score = score
-    assignment.save(update_fields=['status', 'achieved_score'])
+    assignment.completed_at = timezone.now()
+    assignment.save(update_fields=['status', 'achieved_score', 'completed_at'])
 
     assigned_level = None
     if exam.exam_type == 'PLACEMENT' and not has_writing_answer and score is not None:
-        is_passed = score >= (exam.passing_score or 50)
+        is_passed = is_score_passing(score, exam)
         profile = student_profile_get(user=student)
         base_level = (
             normalize_student_level(getattr(exam.level, 'ad', None))
@@ -202,6 +218,7 @@ def static_exam_submit(*, student, exam_id, raw_answers, assignment_id=None):
                 student=student,
                 new_level=assigned_level,
                 create_if_missing=True,
+                confirm=True,
             )
         except (AccountNotFoundError, AccountServiceError):
             pass
@@ -218,6 +235,7 @@ def static_exam_submit(*, student, exam_id, raw_answers, assignment_id=None):
             'exam_type': exam.exam_type,
             'score': score,
             'total_saved': saved_count,
+            'total_mc_questions': total_exam_mc,
         },
         apply_duration_cap=False,
     )
@@ -236,6 +254,7 @@ def static_exam_submit(*, student, exam_id, raw_answers, assignment_id=None):
         'message': 'Sınav cevaplarınız başarıyla veritabanına kaydedildi.',
         'score': score,
         'correct_count': correct_multiple_choice,
+        'total_mc_questions': total_exam_mc,
         'total_saved': saved_count,
         'total_received': len(normalized_answers),
     }

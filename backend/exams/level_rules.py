@@ -4,6 +4,20 @@ from django.db.models import Exists, OuterRef
 from .models import StudentExamResult, StudentExamSession, StudentLevelEvaluation
 
 
+DEFAULT_PASSING_SCORE = 70
+
+
+def resolve_passing_score(exam):
+    raw = getattr(exam, 'passing_score', None)
+    return float(raw) if raw is not None else float(DEFAULT_PASSING_SCORE)
+
+
+def is_score_passing(score, exam):
+    if score is None:
+        return False
+    return float(score) >= resolve_passing_score(exam)
+
+
 def normalize_student_level(value):
     """Return a canonical CEFR level or None for empty/legacy placeholder values."""
     normalized = str(value or '').strip().upper()
@@ -31,8 +45,26 @@ def annotate_level_confirmation(queryset):
 
 def get_student_level_status(profile):
     """Separate the registration estimate from a level backed by a completed result."""
-    estimated_level = normalize_student_level(getattr(profile, 'level', None))
-    if profile is None or estimated_level is None:
+    if profile is None:
+        return {
+            'estimated_level': None,
+            'confirmed_level': None,
+        }
+
+    explicit_confirmed = normalize_student_level(getattr(profile, 'confirmed_level', None))
+    if explicit_confirmed is not None:
+        estimated_level = (
+            normalize_student_level(getattr(profile, 'estimated_level', None))
+            or normalize_student_level(getattr(profile, 'level', None))
+        )
+        return {
+            'estimated_level': estimated_level,
+            'confirmed_level': explicit_confirmed,
+        }
+
+    current_level = normalize_student_level(getattr(profile, 'level', None))
+    if current_level is None:
+        estimated_level = normalize_student_level(getattr(profile, 'estimated_level', None))
         return {
             'estimated_level': estimated_level,
             'confirmed_level': None,
@@ -56,7 +88,17 @@ def get_student_level_status(profile):
             or StudentLevelEvaluation.objects.filter(student_id=student_id).exists()
         )
 
+    if has_confirmation:
+        estimated_level = (
+            normalize_student_level(getattr(profile, 'estimated_level', None))
+            or current_level
+        )
+        return {
+            'estimated_level': estimated_level,
+            'confirmed_level': current_level,
+        }
+
     return {
-        'estimated_level': estimated_level,
-        'confirmed_level': estimated_level if has_confirmation else None,
+        'estimated_level': current_level,
+        'confirmed_level': None,
     }

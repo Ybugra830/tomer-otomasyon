@@ -5,6 +5,7 @@ import {
   UserCheck,
   ClipboardList,
   Megaphone,
+  LogOut,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
@@ -19,7 +20,12 @@ const ADMIN_NAV_ITEMS = [
 const AdminSidebar = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
+
+  const handleLogout = async () => {
+    await logout();
+    navigate('/admin-login', { replace: true });
+  };
 
   const adminUser = user?.user || user;
   const displayName =
@@ -60,7 +66,7 @@ const AdminSidebar = () => {
         ))}
       </nav>
 
-      <div className="p-6 border-t border-slate-800/50 mt-auto bg-slate-900/50">
+      <div className="p-6 border-t border-slate-800/50 mt-auto bg-slate-900/50 space-y-4">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-full bg-blue-600 flex items-center justify-center text-white font-bold text-lg shadow-inner">
             {displayName.charAt(0).toUpperCase()}
@@ -70,6 +76,14 @@ const AdminSidebar = () => {
             <p className="text-xs text-slate-400">Sistem Yetkilisi</p>
           </div>
         </div>
+        <button
+          type="button"
+          onClick={handleLogout}
+          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800/80 hover:bg-rose-600 text-slate-200 hover:text-white font-bold text-sm transition-colors border border-slate-700 hover:border-rose-500"
+        >
+          <LogOut className="w-4 h-4" />
+          Çıkış Yap
+        </button>
       </div>
     </aside>
   );

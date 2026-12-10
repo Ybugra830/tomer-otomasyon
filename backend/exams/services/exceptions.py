@@ -1,3 +1,3 @@
-from ..exceptions import ExamNotFoundError, ExamPermissionError, ExamServiceError
+from ..exceptions import ExamGoneError, ExamNotFoundError, ExamPermissionError, ExamServiceError
 
-__all__ = ['ExamServiceError', 'ExamPermissionError', 'ExamNotFoundError']
+__all__ = ['ExamServiceError', 'ExamPermissionError', 'ExamNotFoundError', 'ExamGoneError']

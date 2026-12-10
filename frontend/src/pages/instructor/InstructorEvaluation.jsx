@@ -1,29 +1,44 @@
-import { useState, useEffect } from 'react';
-import { api } from '../../services/AdminExamApi';
+import { useState, useEffect, useCallback } from 'react';
+import { AlertCircle, RefreshCw } from 'lucide-react';
+import { api } from '../../services/api';
+import { useExperimentLogger } from '../../hooks/useExperimentLogger';
 import InstructorSidebar from './InstructorSidebar';
 
 const InstructorEvaluation = () => {
+  const { startTask, finishTask } = useExperimentLogger({ taskCode: 'G5' });
   const [pendingTasks, setPendingTasks] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState({}); // Her answer_id için loading durumu
   const [scores, setScores] = useState({}); // Her answer_id için sayısal puan
+  const [feedbacks, setFeedbacks] = useState({}); // Her answer_id için değerlendirme notu
 
   // Bekleyen yazma sınavlarını backend'den çekiyoruz
-  const fetchPendingWritings = async () => {
+  const fetchPendingWritings = useCallback(async () => {
     try {
       setLoading(true);
+      setError('');
       const response = await api.get('exams/instructor/pending-writings/');
-      setPendingTasks(response.data);
-    } catch (error) {
-      console.error("Bekleyen görevler yüklenirken hata oluştu:", error);
+      const items = Array.isArray(response.data) ? response.data : [];
+      setPendingTasks(items);
+      if (items.length > 0) {
+        startTask({ taskCode: 'G5' });
+      }
+    } catch (err) {
+      console.error("Bekleyen görevler yüklenirken hata oluştu:", err);
+      setError(
+        err.response?.data?.error ||
+        err.response?.data?.detail ||
+        'Bekleyen yazma sınavları yüklenemedi. Lütfen tekrar deneyin.'
+      );
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchPendingWritings();
-  }, []);
+  }, [fetchPendingWritings]);
 
   // Sayısal puan veya TRUE/FALSE değerlendirme tetikleyicisi
   const handleEvaluate = async (answerId, isSuccessful, customScore = null) => {
@@ -34,6 +49,10 @@ const InstructorEvaluation = () => {
         answer_id: answerId,
         is_writing_successful: isSuccessful,
       };
+      const feedbackText = String(feedbacks[answerId] || '').trim();
+      if (feedbackText) {
+        payload.feedback = feedbackText;
+      }
       if (customScore !== null && customScore !== '') {
         const numeric = Number(customScore);
         if (!Number.isFinite(numeric) || numeric < 0 || numeric > 100) {
@@ -47,20 +66,48 @@ const InstructorEvaluation = () => {
       const response = await api.post('exams/instructor/submit-grade/', payload);
 
       const data = response.data;
-      alert(
-        `✅ Değerlendirme Kaydedildi!\n\n` +
-        `Puan: ${data.score ?? data.success_rate}\n` +
-        `Karar: ${data.is_writing_successful ? 'Başarılı' : 'Başarısız'}\n` +
-        `Başarı Oranı: %${data.success_rate}\n` +
-        `Sonuç: ${data.decision} → ${data.assigned_level}`
-      );
+      await finishTask({
+        taskCode: 'G5',
+        actionType: 'WRITING_GRADE_UI',
+        targetType: 'StudentAnswer',
+        targetId: answerId,
+        isSuccess: true,
+        metadata: {
+          score: data.score ?? payload.score,
+          is_writing_successful: isSuccessful,
+          status: data.status,
+        },
+      });
+      if (data.status === 'partial') {
+        alert(
+          `✅ Yazma Cevabı Puanlandı!\n\n` +
+          `Puan: ${data.score}\n` +
+          `${data.message}`
+        );
+      } else {
+        alert(
+          `✅ Değerlendirme Kaydedildi!\n\n` +
+          `Puan: ${data.score ?? data.success_rate}\n` +
+          `Karar: ${data.is_writing_successful ? 'Başarılı' : 'Başarısız'}\n` +
+          `Başarı Oranı: %${data.success_rate}\n` +
+          `Sonuç: ${data.decision} → ${data.assigned_level}`
+        );
+      }
 
       // Listeyi yenile ki değerlendirilen kağıt ekrandan düşsün
       fetchPendingWritings();
 
-    } catch (error) {
-      console.error("Değerlendirme gönderilirken hata oluştu:", error);
-      alert(error.response?.data?.error || "Değerlendirme kaydedilirken bir sunucu hatası meydana geldi.");
+    } catch (err) {
+      console.error("Değerlendirme gönderilirken hata oluştu:", err);
+      await finishTask({
+        taskCode: 'G5',
+        actionType: 'WRITING_GRADE_UI',
+        targetType: 'StudentAnswer',
+        targetId: answerId,
+        isSuccess: false,
+        errorType: 'WRITING_GRADE_ERROR',
+      });
+      alert(err.response?.data?.error || "Değerlendirme kaydedilirken bir sunucu hatası meydana geldi.");
     } finally {
       setSubmitting(prev => ({ ...prev, [answerId]: false }));
     }
@@ -80,6 +127,21 @@ const InstructorEvaluation = () => {
             <div className="flex justify-center items-center h-64">
               <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
               <span className="ml-3 text-slate-600 font-medium">Bekleyen sınav kağıtları getiriliyor...</span>
+            </div>
+          ) : error ? (
+            <div className="flex items-center justify-between gap-4 rounded-xl border border-rose-200 bg-rose-50 p-5 text-rose-700">
+              <div className="flex items-center gap-2 text-sm font-bold">
+                <AlertCircle className="h-5 w-5 shrink-0" />
+                {error}
+              </div>
+              <button
+                type="button"
+                onClick={fetchPendingWritings}
+                className="flex shrink-0 items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-sm font-bold text-white hover:bg-rose-700 transition"
+              >
+                <RefreshCw className="h-4 w-4" />
+                Tekrar Dene
+              </button>
             </div>
           ) : pendingTasks.length === 0 ? (
             <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 p-6 rounded-xl text-center font-medium">
@@ -134,6 +196,16 @@ const InstructorEvaluation = () => {
                         className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-800 focus:border-indigo-500 focus:outline-none"
                       />
                     </div>
+                    <div className="w-full">
+                      <label className="block text-xs font-semibold text-slate-500 mb-1">Değerlendirme Notu (Opsiyonel)</label>
+                      <textarea
+                        rows="2"
+                        value={feedbacks[task.answer_id] || ''}
+                        onChange={(e) => setFeedbacks(prev => ({ ...prev, [task.answer_id]: e.target.value }))}
+                        placeholder="Öğrenciye kısa geri bildirim..."
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 focus:border-indigo-500 focus:outline-none resize-none"
+                      />
+                    </div>
                     <button
                       disabled={submitting[task.answer_id]}
                       onClick={() => handleEvaluate(task.answer_id, true, scores[task.answer_id] ?? '85')}
@@ -143,7 +215,15 @@ const InstructorEvaluation = () => {
                     </button>
                     <button
                       disabled={submitting[task.answer_id]}
-                      onClick={() => handleEvaluate(task.answer_id, false, 0)}
+                      onClick={() =>
+                        handleEvaluate(
+                          task.answer_id,
+                          false,
+                          scores[task.answer_id] !== undefined && scores[task.answer_id] !== ''
+                            ? scores[task.answer_id]
+                            : '0'
+                        )
+                      }
                       className="w-full bg-slate-300 hover:bg-red-500 hover:text-white text-slate-700 font-semibold py-3 px-4 rounded-xl text-sm transition shadow-sm hover:shadow disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {submitting[task.answer_id] ? 'İşleniyor...' : '✗ Başarısız (Kalır)'}

@@ -140,6 +140,45 @@ class AdminSystemAnnouncementTests(TestCase):
             ).exists()
         )
 
+    def test_admin_announcement_target_role_filters_student_and_instructor_lists(self):
+        self.client.force_authenticate(self.admin)
+
+        all_resp = self.client.post(
+            '/api/communications/admin/announcements/',
+            {'title': 'Genel Duyuru', 'content': 'Herkes için.', 'target_role': 'ALL'},
+            format='json',
+        )
+        student_resp = self.client.post(
+            '/api/communications/admin/announcements/',
+            {'title': 'Öğrenci Duyurusu', 'content': 'Sadece öğrenciler.', 'target_role': 'STUDENT'},
+            format='json',
+        )
+        instructor_resp = self.client.post(
+            '/api/communications/admin/announcements/',
+            {'title': 'Eğitmen Duyurusu', 'content': 'Sadece eğitmenler.', 'target_role': 'INSTRUCTOR'},
+            format='json',
+        )
+        self.assertEqual(all_resp.status_code, 201)
+        self.assertEqual(student_resp.status_code, 201)
+        self.assertEqual(instructor_resp.status_code, 201)
+        self.assertEqual(all_resp.data['priority'], 'normal')
+
+        self.client.force_authenticate(self.student)
+        stu_list = self.client.get('/api/communications/student/announcements/')
+        self.assertEqual(stu_list.status_code, 200)
+        stu_ids = {item['id'] for item in stu_list.data}
+        self.assertIn(all_resp.data['id'], stu_ids)
+        self.assertIn(student_resp.data['id'], stu_ids)
+        self.assertNotIn(instructor_resp.data['id'], stu_ids)
+
+        self.client.force_authenticate(self.instructor)
+        inst_list = self.client.get('/api/communications/instructor/announcements/')
+        self.assertEqual(inst_list.status_code, 200)
+        inst_ids = {item['id'] for item in inst_list.data}
+        self.assertIn(all_resp.data['id'], inst_ids)
+        self.assertIn(instructor_resp.data['id'], inst_ids)
+        self.assertNotIn(student_resp.data['id'], inst_ids)
+
 
 class PersonalEvaluationAnnouncementTests(TestCase):
     @classmethod
@@ -261,3 +300,66 @@ class PersonalEvaluationAnnouncementTests(TestCase):
         list_resp = self.client.get('/api/communications/student/announcements/')
         self.assertEqual(list_resp.status_code, 200)
         self.assertEqual(len(list_resp.data), 0)
+
+    def test_p2_instructor_can_delete_only_own_non_system_announcement(self):
+        admin = CustomUser.objects.create_user(
+            username='p2-comm-admin',
+            password='AdminPassword123!',
+            user_type='ADMIN',
+            is_staff=True,
+        )
+        other_inst = CustomUser.objects.create_user(
+            username='p2-comm-other-inst',
+            password='InstPassword123!',
+            user_type='INSTRUCTOR',
+        )
+        other_inst.instructor_profile.department = 'ingilizce'
+        other_inst.instructor_profile.save()
+
+        own_ann = Announcement.objects.create(
+            instructor=self.instructor,
+            title='Kendi Duyurum',
+            content='İçerik',
+            is_system_wide=False,
+            target_role='STUDENT',
+        )
+        other_ann = Announcement.objects.create(
+            instructor=other_inst,
+            title='Başka Eğitmen Duyurusu',
+            content='İçerik',
+            is_system_wide=False,
+            target_role='STUDENT',
+        )
+        sys_ann = Announcement.objects.create(
+            instructor=admin,
+            title='Sistem Duyurusu',
+            content='Genel',
+            is_system_wide=True,
+            target_role='ALL',
+        )
+
+        # Öğrenci silemez (403)
+        self.client.force_authenticate(self.target_student)
+        self.assertEqual(
+            self.client.delete(f'/api/communications/instructor/announcements/{own_ann.id}/').status_code,
+            403,
+        )
+
+        # Eğitmen başka eğitmenin veya sistemin duyurusunu silemez (403)
+        self.client.force_authenticate(self.instructor)
+        self.assertEqual(
+            self.client.delete(f'/api/communications/instructor/announcements/{other_ann.id}/').status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.delete(f'/api/communications/instructor/announcements/{sys_ann.id}/').status_code,
+            403,
+        )
+
+        # Eğitmen kendi duyurusunu silebilir (204)
+        ok_del = self.client.delete(f'/api/communications/instructor/announcements/{own_ann.id}/')
+        self.assertEqual(ok_del.status_code, 204)
+        self.assertFalse(Announcement.objects.filter(id=own_ann.id).exists())
+        self.assertTrue(Announcement.objects.filter(id=other_ann.id).exists())
+        self.assertTrue(Announcement.objects.filter(id=sys_ann.id).exists())
+

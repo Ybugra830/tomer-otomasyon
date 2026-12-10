@@ -143,6 +143,7 @@ class InstructorSubmitGradeView(APIView):
                 answer_id=request.data.get('answer_id'),
                 is_writing_successful=request.data.get('is_writing_successful'),
                 score=request.data.get('score'),
+                feedback=request.data.get('feedback') or request.data.get('instructor_notes') or '',
             )
         except ExamServiceError as exc:
             return Response(exc.to_response_data(), status=exc.status_code)

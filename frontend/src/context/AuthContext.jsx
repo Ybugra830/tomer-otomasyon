@@ -1,97 +1,124 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useCallback, useContext, useEffect, useRef } from 'react';
-import { useDispatch, useSelector } from 'react-redux';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
-    login as loginAction,
-    logout as logoutAction,
-    restoreSessionFinished,
-    restoreSessionStarted,
-} from '../store/slices/authSlice';
-import {
-    api,
-    clearAuthTokens,
-    migrateLegacyAuthTokens,
+  api,
+  clearAuthTokens,
+  getStoredAccessToken,
+  migrateLegacyAuthTokens,
 } from '../services/api';
 
 const AuthContext = createContext(null);
 
 // eslint-disable-next-line react/prop-types
 export const AuthProvider = ({ children }) => {
-    const dispatch = useDispatch();
-    const { user, isAuthenticated, isInitializing } = useSelector((state) => state.auth);
-    const bootstrapStarted = useRef(false);
+  const [user, setUser] = useState(null);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [isInitializing, setIsInitializing] = useState(() => Boolean(getStoredAccessToken()));
+  const bootstrapStarted = useRef(false);
 
-    const login = useCallback((userData) => {
-        dispatch(loginAction(userData));
-    }, [dispatch]);
+  const login = useCallback((userData) => {
+    setUser(userData);
+    setIsAuthenticated(true);
+    setIsInitializing(false);
+  }, []);
 
-    const logout = useCallback(() => {
-        clearAuthTokens();
-        dispatch(logoutAction());
-    }, [dispatch]);
+  const clearSessionState = useCallback(() => {
+    setUser(null);
+    setIsAuthenticated(false);
+    setIsInitializing(false);
+  }, []);
 
-    const redirectToLogin = useCallback(() => {
-        const currentPath = window.location.pathname;
-        const publicPaths = new Set(['/', '/register', '/login', '/admin-login']);
-        if (publicPaths.has(currentPath)) return;
+  const logout = useCallback(async () => {
+    const refreshToken = localStorage.getItem('refresh_token');
+    const accessToken = getStoredAccessToken();
 
-        const loginPath = currentPath.startsWith('/admin') ? '/admin-login' : '/login';
-        window.location.replace(loginPath);
-    }, []);
+    if (refreshToken && accessToken) {
+      try {
+        await api.post('accounts/logout/', { refresh: refreshToken });
+      } catch {
+        // Ağ hatası veya süresi dolmuş token olsa bile istemci tarafı temizliği tamamlanır.
+      }
+    }
 
-    const restoreSession = useCallback(async () => {
-        const accessToken = migrateLegacyAuthTokens();
+    clearAuthTokens();
+    clearSessionState();
+  }, [clearSessionState]);
 
-        if (!accessToken) {
-            dispatch(restoreSessionFinished());
-            return;
-        }
+  const redirectToLogin = useCallback(() => {
+    const currentPath = window.location.pathname;
+    const publicPaths = new Set(['/', '/register', '/login', '/admin-login']);
+    if (publicPaths.has(currentPath)) return;
 
-        dispatch(restoreSessionStarted());
+    const loginPath = currentPath.startsWith('/admin') ? '/admin-login' : '/login';
+    window.location.replace(loginPath);
+  }, []);
 
-        try {
-            const response = await api.get('accounts/me/');
-            dispatch(loginAction({
-                user: response.data.user || response.data,
-                profile: response.data,
-            }));
-        } catch {
-            // Profil doğrulanamıyorsa uygulama route ağacını hata ekranında kilitleme.
-            // Bozuk/eski oturumu güvenli biçimde temizleyip login akışına dön.
-            clearAuthTokens();
-            dispatch(logoutAction());
-            redirectToLogin();
-        }
-    }, [dispatch, redirectToLogin]);
+  const restoreSession = useCallback(async ({ silent = false } = {}) => {
+    const accessToken = migrateLegacyAuthTokens();
 
-    useEffect(() => {
-        if (!bootstrapStarted.current) {
-            bootstrapStarted.current = true;
-            restoreSession();
-        }
+    if (!accessToken) {
+      if (!silent) {
+        setIsInitializing(false);
+      }
+      return;
+    }
 
-        const handleExpiredSession = () => {
-            dispatch(logoutAction());
-            redirectToLogin();
-        };
+    if (!silent) {
+      setIsInitializing(true);
+    }
 
-        window.addEventListener('auth:session-expired', handleExpiredSession);
-        return () => window.removeEventListener('auth:session-expired', handleExpiredSession);
-    }, [dispatch, redirectToLogin, restoreSession]);
+    try {
+      const response = await api.get('accounts/me/');
+      setUser({
+        user: response.data.user || response.data,
+        profile: response.data,
+      });
+      setIsAuthenticated(true);
+      if (!silent) {
+        setIsInitializing(false);
+      }
+    } catch {
+      if (silent) {
+        return;
+      }
+      // Profil doğrulanamıyorsa uygulama route ağacını hata ekranında kilitleme.
+      // Bozuk/eski oturumu güvenli biçimde temizleyip login akışına dön.
+      clearAuthTokens();
+      clearSessionState();
+      redirectToLogin();
+    }
+  }, [clearSessionState, redirectToLogin]);
 
-    return (
-        <AuthContext.Provider value={{
-            user,
-            isAuthenticated,
-            isInitializing,
-            isLoading: isInitializing,
-            retrySession: restoreSession,
-            login,
-            logout,
-        }}>
-            {children}
-        </AuthContext.Provider>
-    );
+  useEffect(() => {
+    if (!bootstrapStarted.current) {
+      bootstrapStarted.current = true;
+      restoreSession();
+    }
+
+    const handleExpiredSession = () => {
+      clearSessionState();
+      redirectToLogin();
+    };
+
+    window.addEventListener('auth:session-expired', handleExpiredSession);
+    return () => window.removeEventListener('auth:session-expired', handleExpiredSession);
+  }, [clearSessionState, redirectToLogin, restoreSession]);
+
+  return (
+    <AuthContext.Provider
+      value={{
+        user,
+        isAuthenticated,
+        isInitializing,
+        isLoading: isInitializing,
+        retrySession: restoreSession,
+        login,
+        logout,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
 };
 
 export const useAuth = () => useContext(AuthContext);

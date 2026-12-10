@@ -92,6 +92,71 @@ def question_create(*, actor, data, files=None):
 
 
 @transaction.atomic
+def question_update(*, actor, question_id, data, files=None):
+    question = Question.objects.select_related('level').filter(id=question_id).first()
+    if question is None:
+        raise ExamNotFoundError('Soru bulunamadı.')
+    if not instructor_can_access_object(obj=question, user=actor):
+        raise ExamPermissionError(
+            'Yetkisiz islem. Sadece kendi dilinize ait sorulari guncelleyebilirsiniz.'
+        )
+
+    if 'level' in data and data.get('level') not in (None, ''):
+        level_obj = _resolve_level(data.get('level'))
+        if not level_obj:
+            raise ExamServiceError('Seviye bulunamadi. Lutfen gecerli bir seviye secin (A1-C2).')
+        question.level = level_obj
+
+    if 'text' in data:
+        text = str(data.get('text') or '').strip()
+        if not text:
+            raise ExamServiceError('Soru metni bos birakilamaz.')
+        question.text = text
+
+    if 'question_type' in data and data.get('question_type') not in (None, ''):
+        question.question_type = str(data.get('question_type')).strip().upper()
+
+    if 'is_reading' in data:
+        raw_is_reading = data.get('is_reading')
+        if isinstance(raw_is_reading, str):
+            question.is_reading = raw_is_reading.lower() in ('true', '1', 'yes')
+        else:
+            question.is_reading = bool(raw_is_reading)
+
+    if 'reading_text' in data:
+        question.reading_text = data.get('reading_text') or ''
+
+    if files and files.get('audio_file'):
+        question.audio_file = files.get('audio_file')
+
+    for field in ('option_a', 'option_b', 'option_c', 'option_d', 'correct_answer'):
+        if field in data:
+            raw_val = (data.get(field) or '').strip()
+            if field == 'correct_answer':
+                raw_val = raw_val.upper()
+            setattr(question, field, raw_val or None)
+
+    needs_options = question.question_type not in ('WRITING', 'SPEAKING')
+    if needs_options:
+        if not all([question.option_a, question.option_b, question.option_c, question.option_d]):
+            raise ExamServiceError('Tum siklar doldurulmalidir (A, B, C, D).')
+        if question.correct_answer not in ('A', 'B', 'C', 'D'):
+            raise ExamServiceError('Dogru cevap A, B, C veya D olmalidir.')
+    else:
+        question.option_a = None
+        question.option_b = None
+        question.option_c = None
+        question.option_d = None
+        question.correct_answer = None
+
+    if is_admin_user(actor) and 'language' in data and data.get('language'):
+        question.language = data.get('language')
+
+    question.save()
+    return question
+
+
+@transaction.atomic
 def question_delete(*, actor, question_id):
     question = Question.objects.filter(id=question_id).first()
     if question is None:
@@ -125,9 +190,20 @@ def exam_create(*, actor, data):
 
     total_q = len(questions_data) if questions_data else data.get('random_question_count', 20)
     duration_val = data.get('duration')
-    duration = int(duration_val) if duration_val else 60
+    try:
+        duration = int(duration_val) if duration_val not in (None, '') else 60
+    except (TypeError, ValueError) as exc:
+        raise ExamServiceError('Sınav süresi geçerli bir tam sayı olmalıdır.') from exc
+    if duration <= 0:
+        raise ExamServiceError('Sınav süresi 0 dakikanın üzerinde olmalıdır.')
+
     passing_score_val = data.get('passing_score')
-    passing_score = int(passing_score_val) if passing_score_val else 60
+    try:
+        passing_score = int(passing_score_val) if passing_score_val not in (None, '') else 70
+    except (TypeError, ValueError) as exc:
+        raise ExamServiceError('Geçme barajı 0 ile 100 arasında bir tam sayı olmalıdır.') from exc
+    if not 0 <= passing_score <= 100:
+        raise ExamServiceError('Geçme barajı 0 ile 100 arasında olmalıdır.')
 
     if not actor_is_admin:
         final_language = instructor_branch_get(user=actor)
@@ -165,6 +241,91 @@ def exam_toggle_publish_status(*, actor, exam_id):
             'Yetkisiz islem. Sadece kendi dilinize ait sinavlari yonetebilirsiniz.'
         )
 
+    if not exam.is_published:
+        if exam.questions.count() == 0:
+            if exam.exam_type == 'PLACEMENT':
+                pool_qs = Question.objects.filter(language=exam.language)
+                if exam.level_id:
+                    pool_qs = pool_qs.filter(level_id=exam.level_id)
+                if not pool_qs.exists():
+                    raise ExamServiceError(
+                        'Sorusu olmayan ve soru havuzunda uygun soru bulunmayan bir sınav yayına alınamaz.'
+                    )
+            else:
+                raise ExamServiceError('Sorusu olmayan bir sınav yayına alınamaz.')
+
     exam.is_published = not exam.is_published
     exam.save(update_fields=['is_published'])
     return exam
+
+
+@transaction.atomic
+def exam_update(*, actor, exam_id, data):
+    """Mevcut sınavın başlık, süre ve geçme notu alanlarını yetki sınırları içinde günceller."""
+    exam = LevelExam.objects.select_related('level').filter(id=exam_id).first()
+    if exam is None:
+        raise ExamNotFoundError('Sınav bulunamadı.')
+    if not instructor_can_access_object(obj=exam, user=actor):
+        raise ExamPermissionError(
+            'Yetkisiz islem. Sadece kendi dilinize ait sinavlari guncelleyebilirsiniz.'
+        )
+
+    update_fields = []
+
+    if 'title' in data:
+        title = str(data.get('title') or '').strip()
+        if not title:
+            raise ExamServiceError('Sınav başlığı boş bırakılamaz.')
+        exam.title = title
+        update_fields.append('title')
+
+    if 'duration' in data and data.get('duration') not in (None, ''):
+        try:
+            duration = int(data.get('duration'))
+        except (TypeError, ValueError) as exc:
+            raise ExamServiceError('Sınav süresi geçerli bir tam sayı olmalıdır.') from exc
+        if duration <= 0:
+            raise ExamServiceError('Sınav süresi 0 dakikanın üzerinde olmalıdır.')
+        exam.duration = duration
+        update_fields.append('duration')
+
+    if 'passing_score' in data and data.get('passing_score') not in (None, ''):
+        try:
+            passing_score = int(data.get('passing_score'))
+        except (TypeError, ValueError) as exc:
+            raise ExamServiceError('Geçme barajı 0 ile 100 arasında bir tam sayı olmalıdır.') from exc
+        if not 0 <= passing_score <= 100:
+            raise ExamServiceError('Geçme barajı 0 ile 100 arasında olmalıdır.')
+        exam.passing_score = passing_score
+        update_fields.append('passing_score')
+
+    if not update_fields:
+        raise ExamServiceError('Güncellenecek en az bir geçerli alan (title, duration, passing_score) sağlanmalıdır.')
+
+    exam.save(update_fields=update_fields)
+    return exam
+
+
+@transaction.atomic
+def exam_delete(*, actor, exam_id):
+    exam = LevelExam.objects.filter(id=exam_id).first()
+    if exam is None:
+        raise ExamNotFoundError('Sınav bulunamadı.')
+    if not instructor_can_access_object(obj=exam, user=actor):
+        raise ExamPermissionError(
+            'Yetkisiz islem. Sadece kendi dilinize ait sinavlari silebilirsiniz.'
+        )
+
+    has_student_activity = (
+        exam.assignments.exists()
+        or exam.sessions.exists()
+        or exam.sonuclar.exists()
+        or exam.writing_submissions.exists()
+        or exam.student_answers.exists()
+    )
+    if has_student_activity:
+        raise ExamServiceError(
+            'Öğrenci ataması veya sınav kaydı bulunan sınavlar silinemez; bunun yerine taslağa çekebilirsiniz.'
+        )
+
+    exam.delete()

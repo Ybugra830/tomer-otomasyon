@@ -13,7 +13,12 @@ from accounts.services import AccountNotFoundError, AccountServiceError, student
 from analytics.services import experiment_event_log_create
 from communications.services import create_personal_announcement
 
-from ..level_rules import get_student_level_status, normalize_student_level
+from ..level_rules import (
+    get_student_level_status,
+    is_score_passing,
+    normalize_student_level,
+    resolve_passing_score,
+)
 from ..models import (
     CEFR_LEVEL_CHOICES,
     LevelExam,
@@ -58,6 +63,8 @@ def admin_or_instructor_assign_exam(*, actor, tc_pasaport_no, exam_id=None):
             f'Bu kimlik numarasina ({tc_pasaport_no}) sahip ogrenci bulunamadi.'
         )
     student_user = profile.user
+    if not student_user.is_active or profile.approval_status == 'REDDEDILDI':
+        raise ExamServiceError('Onaylanmamış veya reddedilmiş öğrenciye sınav atanamaz.')
 
     if not actor_is_admin and normalize_exam_language(profile.language) != instructor_branch:
         raise ExamPermissionError(
@@ -72,8 +79,10 @@ def admin_or_instructor_assign_exam(*, actor, tc_pasaport_no, exam_id=None):
             raise ExamPermissionError(
                 'Yalnızca kendi branşınızdaki sınavları atayabilirsiniz.'
             )
+        if not exam.is_published:
+            raise ExamServiceError('Taslak (yayında olmayan) bir sınav öğrenciye atanamaz.')
     else:
-        exam_qs = LevelExam.objects.filter(exam_type='PLACEMENT')
+        exam_qs = LevelExam.objects.filter(exam_type='PLACEMENT', is_published=True)
         if not actor_is_admin:
             exam_qs = exam_qs.filter(language=instructor_branch)
         exam = exam_qs.order_by('-id').first()
@@ -132,6 +141,8 @@ def instructor_assign_exams(*, instructor, student_id, exam_ids):
     profile = student_profile_get(user=student, lock_row=True)
     if profile is None:
         raise ExamNotFoundError('Öğrenci profili bulunamadı.')
+    if not student.is_active or profile.approval_status == 'REDDEDILDI':
+        raise ExamServiceError('Onaylanmamış veya reddedilmiş öğrenciye sınav atanamaz.')
 
     if normalize_exam_language(profile.language) != instructor_lang:
         raise ExamPermissionError('Öğrenci dili eğitmen branşıyla eşleşmiyor.')
@@ -144,6 +155,8 @@ def instructor_assign_exams(*, instructor, student_id, exam_ids):
         raise ExamPermissionError(
             'Seçilen sınavlardan bazıları branşınızla eşleşmiyor veya bulunamadı.'
         )
+    if any(not exam.is_published for exam in exams):
+        raise ExamServiceError('Yalnızca yayında olan sınavlar öğrenciye atanabilir.')
 
     level_status = get_student_level_status(profile)
     estimated_level = level_status['estimated_level']
@@ -169,7 +182,8 @@ def instructor_assign_exams(*, instructor, student_id, exam_ids):
                 'Seviyesi kesinleşmemiş öğrenciye yalnızca seviye tespit sınavı atanabilir.'
             )
         if estimated_level and any(
-            normalize_student_level(getattr(exam.level, 'ad', None)) != estimated_level
+            exam.level is not None
+            and normalize_student_level(getattr(exam.level, 'ad', None)) != estimated_level
             for exam in exams
         ):
             raise ExamServiceError(
@@ -390,7 +404,14 @@ def instructor_save_level_evaluation(*, instructor, student_id, payload):
 
 
 @transaction.atomic
-def instructor_grade_writing(*, instructor, answer_id, is_writing_successful=None, score=None):
+def instructor_grade_writing(
+    *,
+    instructor,
+    answer_id,
+    is_writing_successful=None,
+    score=None,
+    feedback='',
+):
     """
     G5: Eğitmenin yazma becerisi cevabını değerlendirmesini atomik olarak işler,
     StudentAnswer, StudentExamAssignment ve StudentExamResult kayıtlarını günceller,
@@ -434,7 +455,7 @@ def instructor_grade_writing(*, instructor, answer_id, is_writing_successful=Non
             'Sadece kendi branşınızdaki sınav ve öğrencileri değerlendirebilirsiniz.'
         )
 
-    passing_threshold = exam.passing_score if exam.passing_score is not None else 50
+    passing_threshold = resolve_passing_score(exam)
     if is_writing_successful is None:
         resolved_success = parsed_score >= passing_threshold
     elif isinstance(is_writing_successful, str):
@@ -443,25 +464,80 @@ def instructor_grade_writing(*, instructor, answer_id, is_writing_successful=Non
         resolved_success = bool(is_writing_successful)
 
     final_writing_score = parsed_score if parsed_score is not None else (100.0 if resolved_success else 0.0)
+    cleaned_feedback = str(feedback or '').strip()
 
     student_answer.is_correct = resolved_success
     student_answer.score = final_writing_score
-    student_answer.save(update_fields=['is_correct', 'score'])
+    student_answer.instructor_feedback = cleaned_feedback
+    student_answer.save(update_fields=['is_correct', 'score', 'instructor_feedback'])
+
+    exam_questions = list(exam.questions.all())
+    exam_mc_total = sum(
+        1
+        for q in exam_questions
+        if not (exam.exam_type == 'WRITING' or q.question_type == 'WRITING' or not q.correct_answer)
+    )
 
     mc_answers = StudentAnswer.objects.filter(
         student=student,
         exam=exam,
     ).filter(Q(text_answer__isnull=True) | Q(text_answer=''))
-
     mc_total = mc_answers.count()
     mc_correct = mc_answers.filter(is_correct=True).count()
 
-    total_questions = mc_total + 1
-    total_correct = mc_correct + (1 if resolved_success else 0)
-    if parsed_score is not None and mc_total == 0:
-        success_rate = final_writing_score
+    writing_answers = list(
+        StudentAnswer.objects.filter(
+            student=student,
+            exam=exam,
+        ).exclude(Q(text_answer__isnull=True) | Q(text_answer=''))
+    )
+    pending_writing_count = sum(1 for w in writing_answers if w.score is None)
+
+    if pending_writing_count > 0:
+        experiment_event_log_create(
+            action_type='WRITING_GRADE',
+            task_code='G5',
+            actor=instructor,
+            target_type='StudentAnswer',
+            target_id=str(student_answer.id),
+            is_success=True,
+            metadata={
+                'student_id': student.id,
+                'exam_id': exam.id,
+                'is_writing_successful': resolved_success,
+                'score': final_writing_score,
+                'feedback': cleaned_feedback,
+                'pending_writing_count': pending_writing_count,
+            },
+            apply_duration_cap=False,
+        )
+        return {
+            'status': 'partial',
+            'message': (
+                f'Yazma cevabı puanlandı ({final_writing_score}). '
+                f'Bu sınavda değerlendirilmeyi bekleyen {pending_writing_count} yazma cevabı daha var.'
+            ),
+            'score': final_writing_score,
+            'is_writing_successful': resolved_success,
+            'pending_writing_count': pending_writing_count,
+            'feedback': cleaned_feedback,
+        }
+
+    writing_count = len(writing_answers) or 1
+    writing_scores = [
+        float(w.score) if w.score is not None else float(final_writing_score)
+        for w in (writing_answers or [student_answer])
+    ]
+    writing_avg = sum(writing_scores) / writing_count
+
+    if exam_mc_total == 0:
+        success_rate = round(writing_avg, 2)
     else:
-        success_rate = round((total_correct / total_questions) * 100, 2) if total_questions > 0 else 0
+        weighted_writing = sum(s / 100.0 for s in writing_scores)
+        success_rate = round(((mc_correct + weighted_writing) / (exam_mc_total + writing_count)) * 100, 2)
+
+    total_questions = (exam_mc_total or mc_total) + writing_count
+    total_correct = mc_correct + sum(1 for w in (writing_answers or [student_answer]) if w.is_correct)
 
     latest_assignment = (
         StudentExamAssignment.objects.filter(student=student, exam=exam)
@@ -471,7 +547,9 @@ def instructor_grade_writing(*, instructor, answer_id, is_writing_successful=Non
     if latest_assignment is not None:
         latest_assignment.achieved_score = success_rate
         latest_assignment.status = 'TAMAMLANDI'
-        latest_assignment.save(update_fields=['achieved_score', 'status'])
+        if not latest_assignment.completed_at:
+            latest_assignment.completed_at = timezone.now()
+        latest_assignment.save(update_fields=['achieved_score', 'status', 'completed_at'])
 
     if exam.level:
         estimated_level = exam.level.ad
@@ -492,14 +570,13 @@ def instructor_grade_writing(*, instructor, answer_id, is_writing_successful=Non
         'A1': 'A1',
     }
 
-    if success_rate > 50:
+    is_passed = is_score_passing(success_rate, exam)
+    if is_passed:
         new_level = estimated_level.upper()
         decision = 'KALIR'
-        is_passed = True
     else:
         new_level = downgrade_map.get(estimated_level.upper(), 'A1')
         decision = 'DÜŞER'
-        is_passed = False
 
     exam_result = StudentExamResult.objects.filter(user=student, exam=exam).first()
     if exam_result:
@@ -519,6 +596,7 @@ def instructor_grade_writing(*, instructor, answer_id, is_writing_successful=Non
             student=student,
             new_level=new_level,
             create_if_missing=True,
+            confirm=True,
         )
     else:
         new_level = (
@@ -541,6 +619,7 @@ def instructor_grade_writing(*, instructor, answer_id, is_writing_successful=Non
             'score': final_writing_score,
             'success_rate': success_rate,
             'assigned_level': new_level,
+            'feedback': cleaned_feedback,
         },
         apply_duration_cap=False,
     )
@@ -552,11 +631,12 @@ def instructor_grade_writing(*, instructor, answer_id, is_writing_successful=Non
         'is_writing_successful': resolved_success,
         'is_passed': is_passed,
         'mc_correct': mc_correct,
-        'mc_total': mc_total,
+        'mc_total': exam_mc_total or mc_total,
         'total_correct': total_correct,
         'total_questions': total_questions,
         'success_rate': success_rate,
         'estimated_level': estimated_level,
         'decision': decision,
         'assigned_level': new_level,
+        'feedback': cleaned_feedback,
     }

@@ -5,6 +5,7 @@ from django.utils import timezone
 
 from accounts.language_utils import canonicalize_language
 
+from .level_rules import DEFAULT_PASSING_SCORE, is_score_passing, resolve_passing_score
 from .models import (
     LevelExam,
     Question,
@@ -13,6 +14,7 @@ from .models import (
     StudentExamResult,
     StudentExamSession,
     StudentLevelEvaluation,
+    StudentWritingSubmission,
 )
 from .exceptions import ExamNotFoundError, ExamPermissionError
 
@@ -117,11 +119,11 @@ def normalize_exam_type(exam):
 
 
 def exam_sessions_completed_today_count():
-    """Bugün tamamlanan sınav oturumu sayısını salt-okunur olarak döndürür."""
-    today = timezone.now().date()
-    return StudentExamSession.objects.filter(
-        is_completed=True,
-        started_at__date=today,
+    """Bugün (Europe/Istanbul yerel günü) tamamlanan statik sınav atamalarının sayısını döndürür."""
+    today = timezone.localdate()
+    return StudentExamAssignment.objects.filter(
+        status='TAMAMLANDI',
+        completed_at__date=today,
     ).count()
 
 
@@ -193,6 +195,7 @@ def student_own_evaluations_data_get(*, student):
             'assigned_at',
             'exam_id',
             'exam__title',
+            'exam__exam_type',
             'exam__passing_score',
         )
     )
@@ -200,10 +203,15 @@ def student_own_evaluations_data_get(*, student):
         score = round(float(assignment.achieved_score), 2)
         is_successful = (
             assignment.status == 'TAMAMLANDI'
-            and score >= assignment.exam.passing_score
+            and is_score_passing(score, assignment.exam)
         )
         results.append({
             'id': f'assignment-{assignment.id}',
+            'assignment_id': assignment.id,
+            'exam_id': assignment.exam_id,
+            'exam_type': assignment.exam.exam_type,
+            'assignment_status': assignment.status,
+            'can_review': assignment.status == 'TAMAMLANDI',
             'source': 'assignment',
             'exam_name': assignment.exam.title,
             'date': assignment.assigned_at.isoformat(),
@@ -246,6 +254,90 @@ def static_exam_questions_for_user_get(*, exam_id, user):
 
     questions = exam.questions.select_related('level').order_by('id')
     return exam, questions
+
+
+def student_active_assignment_for_exam_get(*, student, exam_id):
+    """Öğrencinin verilen sınav için en güncel aktif atamasını salt-okunur döndürür."""
+    if getattr(student, 'user_type', None) != 'STUDENT':
+        return None
+    return (
+        StudentExamAssignment.objects.filter(
+            student=student,
+            exam_id=exam_id,
+            status__in=['BEKLIYOR', 'BASLATILDI'],
+        )
+        .order_by('-assigned_at', '-id')
+        .first()
+    )
+
+
+def student_completed_assignment_review_get(*, student, assignment_id):
+    """
+    Yalnızca öğrencinin kendi TAMAMLANDI durumundaki sınav ataması için soru bazlı
+    analiz verisini döndürür. BEKLIYOR/BASLATILDI/BASARISIZ sınavlarda veya başka
+    öğrencinin atamasında (IDOR) 403 fırlatarak doğru cevapları asla sızdırmaz.
+    """
+    assignment = (
+        StudentExamAssignment.objects.select_related('exam', 'exam__level')
+        .filter(id=assignment_id)
+        .first()
+    )
+    if assignment is None:
+        raise ExamNotFoundError('Sınav ataması bulunamadı.')
+
+    if assignment.student_id != student.id:
+        raise ExamPermissionError('Başka bir öğrencinin sınav analizine erişemezsiniz.')
+
+    if assignment.status != 'TAMAMLANDI':
+        raise ExamPermissionError(
+            'Yalnızca tamamlanmış sınavların detaylı soru analizi görüntülenebilir.'
+        )
+
+    questions = list(assignment.exam.questions.select_related('level').order_by('id'))
+    answers_by_qid = {
+        ans.question_id: ans
+        for ans in StudentAnswer.objects.filter(
+            student=student,
+            exam=assignment.exam,
+        ).order_by('submitted_at', 'id')
+    }
+    writing_subs_by_qid = {
+        sub.question_id: sub
+        for sub in StudentWritingSubmission.objects.filter(
+            student=student,
+            exam=assignment.exam,
+        ).order_by('submitted_at', 'id')
+    }
+    return assignment, questions, answers_by_qid, writing_subs_by_qid
+
+
+def question_audio_for_user_get(*, user, question_id):
+    """Dinleme sorusu ses dosyasına rol, branş ve aktif sınav ataması denetimi uygular."""
+    question = Question.objects.filter(id=question_id).first()
+    if question is None or not question.audio_file or not question.audio_file.name:
+        raise ExamNotFoundError('Ses dosyası bulunamadı.')
+
+    if is_admin_user(user):
+        return question
+
+    user_type = getattr(user, 'user_type', None)
+    if user_type == 'INSTRUCTOR':
+        if not instructor_can_access_object(obj=question, user=user):
+            raise ExamPermissionError('Bu ses dosyasına erişim yetkiniz yok.')
+        return question
+
+    if user_type == 'STUDENT':
+        has_access = StudentExamAssignment.objects.filter(
+            student=user,
+            status__in=['BEKLIYOR', 'BASLATILDI'],
+            exam__is_published=True,
+            exam__questions=question,
+        ).exists()
+        if not has_access:
+            raise ExamPermissionError('Bu ses dosyasına erişim yetkiniz yok.')
+        return question
+
+    raise ExamPermissionError('Bu ses dosyasına erişim yetkiniz yok.')
 
 
 def instructor_pending_writing_answers_queryset(*, instructor):
@@ -369,6 +461,8 @@ def instructor_student_evaluation_summary_get(*, instructor, student_id):
             'exam_id': assignment.exam.id,
             'exam_title': assignment.exam.title,
             'source': score_source,
+            'passing_score': resolve_passing_score(assignment.exam),
+            'is_passed': is_score_passing(score, assignment.exam) if score is not None else None,
         }
 
     available_scores = [score for score in scores.values() if score is not None]
@@ -386,16 +480,29 @@ def instructor_student_evaluation_summary_get(*, instructor, student_id):
             'language': normalize_exam_language(profile.language),
         },
         'evaluated_level': current_level or None,
+        'passing_threshold': float(DEFAULT_PASSING_SCORE),
         'scores': scores,
         'average_score': average_score,
         'sources': sources,
     }
 
 
-def admin_question_pool_queryset(*, user, level=None, is_reading=None, question_type=None):
+def admin_question_pool_queryset(
+    *,
+    user,
+    level=None,
+    is_reading=None,
+    question_type=None,
+    language=None,
+    search=None,
+):
     user.refresh_from_db()
     if is_admin_user(user):
         queryset = Question.objects.all()
+        if language:
+            canonical_lang = normalize_exam_language(language)
+            if canonical_lang:
+                queryset = queryset.filter(language=canonical_lang)
     elif getattr(user, 'user_type', None) == 'INSTRUCTOR':
         instructor_branch = instructor_branch_get(user=user)
         if instructor_branch is None:
@@ -423,6 +530,10 @@ def admin_question_pool_queryset(*, user, level=None, is_reading=None, question_
         )
         if not any(alias in qt_clean for alias in ('placement', 'seviye tespit')):
             queryset = queryset.filter(question_type__icontains=mapped_type)
+    if search:
+        term = str(search).strip()
+        if term:
+            queryset = queryset.filter(text__icontains=term)
 
     return queryset.select_related('level').order_by('-id')
 
@@ -436,10 +547,14 @@ def admin_question_get(*, question_id, user, error_message):
     return question
 
 
-def admin_exam_list_queryset(*, user):
+def admin_exam_list_queryset(*, user, language=None, search=None):
     user.refresh_from_db()
     if is_admin_user(user):
         queryset = LevelExam.objects.all()
+        if language:
+            canonical_lang = normalize_exam_language(language)
+            if canonical_lang:
+                queryset = queryset.filter(language=canonical_lang)
     elif getattr(user, 'user_type', None) == 'INSTRUCTOR':
         instructor_branch = instructor_branch_get(user=user)
         if instructor_branch is None:
@@ -447,6 +562,11 @@ def admin_exam_list_queryset(*, user):
         queryset = LevelExam.objects.filter(language=instructor_branch)
     else:
         raise ExamPermissionError('Yetkiniz yok.')
+
+    if search:
+        term = str(search).strip()
+        if term:
+            queryset = queryset.filter(title__icontains=term)
 
     return queryset.select_related('level').order_by('-id')
 
@@ -461,3 +581,16 @@ def admin_exam_detail_get(*, exam_id, user):
         )
     questions = exam.questions.select_related('level').order_by('id')
     return exam, questions
+
+
+def pending_text_answers_count_for_profiles(*, student_profiles):
+    """Verilen öğrenci profillerine ait değerlendirme bekleyen açık uçlu cevap sayısını döndürür."""
+    return (
+        StudentAnswer.objects.filter(
+            student__student_profile__in=student_profiles,
+            score__isnull=True,
+            text_answer__isnull=False,
+        )
+        .exclude(text_answer='')
+        .count()
+    )

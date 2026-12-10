@@ -7,12 +7,25 @@ import {
   Video,
   Megaphone,
   ClipboardCheck,
-  ClipboardList
+  ClipboardList,
+  LogOut
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 
 const InstructorSidebar = () => {
   const navigate = useNavigate();
   const location = useLocation();
+  const { user, logout } = useAuth();
+
+  const authUser = user?.user || user;
+  const instructorName =
+    `${authUser?.first_name || authUser?.ad || ''} ${authUser?.last_name || authUser?.soyad || ''}`.trim() ||
+    'Eğitmen Hesabı';
+
+  const handleLogout = async () => {
+    await logout();
+    navigate('/login', { replace: true });
+  };
 
   const getNavClass = (path) => {
     const isActive = location.pathname === path || (path === '/egitmen-panel' && location.pathname.startsWith('/egitmen-panel'));
@@ -67,17 +80,25 @@ const InstructorSidebar = () => {
         </button>
       </nav>
 
-      {/* Kullanıcı Profili (Alt Kısım) */}
-      <div className="p-6 border-t border-indigo-900/50 bg-indigo-950/80 mt-auto">
+      {/* Kullanıcı Profili ve Çıkış (Alt Kısım) */}
+      <div className="p-6 border-t border-indigo-900/50 bg-indigo-950/80 mt-auto space-y-4">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-full bg-indigo-800 flex items-center justify-center text-white font-bold text-lg shadow-inner">
-            E
+            {instructorName.charAt(0).toUpperCase()}
           </div>
           <div>
-            <p className="text-sm font-bold text-white">Eğitmen Hesabı</p>
+            <p className="text-sm font-bold text-white">{instructorName}</p>
             <p className="text-xs text-indigo-300">TÖMER Uzaktan Eğitim</p>
           </div>
         </div>
+        <button
+          type="button"
+          onClick={handleLogout}
+          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-900/70 hover:bg-rose-600 text-indigo-100 hover:text-white font-bold text-sm transition-colors border border-indigo-800 hover:border-rose-500"
+        >
+          <LogOut className="w-4 h-4" />
+          Çıkış Yap
+        </button>
       </div>
     </aside>
   );

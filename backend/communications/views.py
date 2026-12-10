@@ -22,6 +22,7 @@ from .services import (
     announcement_create_by_admin,
     announcement_create_by_instructor,
     announcement_delete_by_admin,
+    announcement_delete_by_instructor,
 )
 
 
@@ -96,6 +97,21 @@ class InstructorAnnouncementView(APIView):
             },
             status=status.HTTP_201_CREATED,
         )
+
+
+class InstructorAnnouncementDeleteView(APIView):
+    permission_classes = [IsInstructorRole]
+
+    def delete(self, request, announcement_id):
+        try:
+            announcement_delete_by_instructor(
+                instructor_user=request.user,
+                announcement_id=announcement_id,
+            )
+        except CommunicationServiceError as exc:
+            return Response({'error': str(exc)}, status=exc.status_code)
+
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class StudentAnnouncementView(APIView):

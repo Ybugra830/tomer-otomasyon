@@ -1,8 +1,12 @@
+import logging
 from django.db import models
 from django.contrib.auth.models import AbstractUser
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 import uuid
+
+
+logger = logging.getLogger(__name__)
 
 class CustomUser(AbstractUser):
     USER_TYPE_CHOICES = [
@@ -54,6 +58,8 @@ class StudentProfile(models.Model):
     education_mode = models.CharField(max_length=20, choices=EDUCATION_MODE_CHOICES, blank=True, null=True)
     language = models.CharField(max_length=50, blank=True, null=True)
     level = models.CharField(max_length=10, choices=LEVEL_CHOICES, blank=True, null=True)
+    estimated_level = models.CharField(max_length=10, choices=LEVEL_CHOICES, blank=True, null=True)
+    confirmed_level = models.CharField(max_length=10, choices=LEVEL_CHOICES, blank=True, null=True)
     branch = models.CharField(max_length=100, blank=True, null=True)
 
     # Kişisel
@@ -107,49 +113,40 @@ class InstructorProfile(models.Model):
 # ==============================================================================
 @receiver(post_save, sender=CustomUser)
 def create_user_profile(sender, instance, created, **kwargs):
-    if created:
-        try:
-            if instance.user_type == 'STUDENT':
-                # get_or_create kullanarak mükerrer kayıt hatasını önlüyoruz
-                # defaults kısmında identity_no (önceki tc_pasaport_no) gibi benzersiz alanları UUID ile tamamen benzersiz yapıyoruz
-                unique_suffix = uuid.uuid4().hex[:8]
-                StudentProfile.objects.get_or_create(
-                    user=instance,
-                    defaults={
-                        'identity_no': f"GECICI_{unique_suffix}",
-                        'application_type': 'KURS',
-                        'education_mode': 'YUZ_YUZE',
-                        'language': 'Belirtilmedi',
-                        'level': 'A1',
-                        'identity_type': 'OTHER',
-                        'nationality': 'Belirtilmedi',
-                        'father_name': '-',
-                        'mother_name': '-',
-                        'place_of_birth': '-',
-                        'date_of_birth': '1900-01-01',
-                        'phone': '-',
-                        'email_address': instance.email or f"{unique_suffix}@example.com"
-                    }
-                )
-            elif instance.user_type == 'INSTRUCTOR':
-                unique_suffix = uuid.uuid4().hex[:8]
-                InstructorProfile.objects.get_or_create(
-                    user=instance,
-                    defaults={
-                        'sicil_no': f"SICIL_{unique_suffix}",
-                        'department': 'diger'
-                    }
-                )
-        except Exception as e:
-            # Hata çıksa bile sadece terminale bas, asla 'raise' edip ana CustomUser kaydını bozma!
-            print(f"!!! PROFIL OLUŞTURULURKEN HATA ÇIKTI AMA KAYIT DEVAM EDİYOR: {e}")
-
-@receiver(post_save, sender=CustomUser)
-def save_user_profile(sender, instance, **kwargs):
+    if not created:
+        return
     try:
-        if instance.user_type == 'STUDENT' and hasattr(instance, 'student_profile'):
-            instance.student_profile.save()
-        elif instance.user_type == 'INSTRUCTOR' and hasattr(instance, 'instructor_profile'):
-            instance.instructor_profile.save()
-    except Exception as e:
-        pass
+        if instance.user_type == 'STUDENT':
+            # get_or_create kullanarak mükerrer kayıt hatasını önlüyoruz
+            # defaults kısmında identity_no (önceki tc_pasaport_no) gibi benzersiz alanları UUID ile tamamen benzersiz yapıyoruz
+            unique_suffix = uuid.uuid4().hex[:8]
+            StudentProfile.objects.get_or_create(
+                user=instance,
+                defaults={
+                    'identity_no': f"GECICI_{unique_suffix}",
+                    'application_type': 'KURS',
+                    'education_mode': 'YUZ_YUZE',
+                    'language': 'Belirtilmedi',
+                    'level': 'A1',
+                    'identity_type': 'OTHER',
+                    'nationality': 'Belirtilmedi',
+                    'father_name': '-',
+                    'mother_name': '-',
+                    'place_of_birth': '-',
+                    'date_of_birth': '1900-01-01',
+                    'phone': '-',
+                    'email_address': instance.email or f"{unique_suffix}@example.com"
+                }
+            )
+        elif instance.user_type == 'INSTRUCTOR':
+            unique_suffix = uuid.uuid4().hex[:8]
+            InstructorProfile.objects.get_or_create(
+                user=instance,
+                defaults={
+                    'sicil_no': f"SICIL_{unique_suffix}",
+                    'department': 'diger'
+                }
+            )
+    except Exception:
+        # Hata çıksa bile logla; asla 'raise' edip ana CustomUser kaydını bozma.
+        logger.exception('Kullanıcı profili oluşturulurken beklenmeyen bir hata oluştu (user_id=%s).', instance.id)

@@ -65,11 +65,13 @@ export const useExperimentLogger = (defaults = {}) => {
   );
 
   const startTask = useCallback((taskParams = {}) => {
-    const startedAt = new Date().toISOString();
+    const startedAt = taskParams.startedAt || new Date().toISOString();
     startedAtRef.current = startedAt;
     activeTaskRef.current = { ...taskParams };
     return startedAt;
   }, []);
+
+  const getStartedAt = useCallback(() => startedAtRef.current, []);
 
   const finishTask = useCallback(
     async ({
@@ -79,6 +81,7 @@ export const useExperimentLogger = (defaults = {}) => {
       isSuccess = true,
       errorType = '',
       isTechnicalInterruption = false,
+      preserveStart = false,
       metadata = {},
       ...overrides
     } = {}) => {
@@ -99,8 +102,10 @@ export const useExperimentLogger = (defaults = {}) => {
         metadata,
       };
 
-      startedAtRef.current = null;
-      activeTaskRef.current = {};
+      if (!preserveStart) {
+        startedAtRef.current = null;
+        activeTaskRef.current = {};
+      }
 
       try {
         return await createExperimentEvent(payload);
@@ -154,6 +159,7 @@ export const useExperimentLogger = (defaults = {}) => {
         isSuccess: false,
         errorType: reason,
         isTechnicalInterruption: true,
+        preserveStart: true,
         ...extra,
       }),
     [finishTask],
@@ -164,6 +170,8 @@ export const useExperimentLogger = (defaults = {}) => {
     finishTask,
     logAction,
     markTechnicalInterruption,
+    getStartedAt,
+    resolveContext,
   };
 };
 

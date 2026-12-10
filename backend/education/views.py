@@ -1,18 +1,24 @@
 import logging
+import mimetypes
+from pathlib import Path
 
 from django.http import FileResponse
 from rest_framework import status
 from rest_framework.parsers import FormParser, MultiPartParser
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.permissions import IsInstructorRole, IsStudentRole
+from accounts.permissions import IsInstructorRole, IsPasswordChangeCompleted, IsStudentRole
+from tomer_core.datetime_utils import format_tr_datetime, format_tr_datetime_verbose
 
 from .selectors import (
+    course_material_for_download_get,
     course_materials_for_student,
     instructor_active_live_class_get,
     instructor_archive_querysets,
     instructor_students_queryset,
+    instructor_task_for_download_get,
     student_active_live_class_get,
     student_certificate_for_download_get,
     student_certificates_queryset,
@@ -34,7 +40,9 @@ from .services import (
     instructor_certificate_assign,
     instructor_live_class_create,
     instructor_live_class_end,
+    instructor_material_delete,
     instructor_material_or_task_upload,
+    instructor_task_delete,
     student_note_upsert,
     student_task_completion_update,
 )
@@ -76,11 +84,15 @@ class StudentNoteView(APIView):
         if not material_id:
             return Response({'error': 'material_id gerekli.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        note = student_note_get(student=request.user, material_id=material_id)
+        try:
+            note = student_note_get(student=request.user, material_id=material_id)
+        except EducationServiceError as exc:
+            return Response({'error': str(exc)}, status=exc.status_code)
+
         if note:
             return Response({
                 'note_text': note.note_text,
-                'updated_at': note.updated_at.strftime('%d.%m.%Y %H:%M') if note.updated_at else None,
+                'updated_at': format_tr_datetime(note.updated_at, default=None),
             }, status=status.HTTP_200_OK)
         return Response({'note_text': ''}, status=status.HTTP_200_OK)
 
@@ -97,7 +109,7 @@ class StudentNoteView(APIView):
         return Response({
             'message': 'Not başarıyla kaydedildi!',
             'note_text': note.note_text,
-            'updated_at': note.updated_at.strftime('%d.%m.%Y %H:%M') if note.updated_at else None,
+            'updated_at': format_tr_datetime(note.updated_at, default=None),
         }, status=status.HTTP_200_OK)
 
 
@@ -126,9 +138,12 @@ class InstructorMaterialUploadView(APIView):
             )
         except EducationServiceError as exc:
             return Response({'error': str(exc)}, status=exc.status_code)
-        except Exception as exc:
+        except Exception:
             logger.exception('Materyal/görev yüklenirken beklenmeyen hata oluştu.')
-            return Response({'error': f'SUNUCU HATASI: {exc}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return Response(
+                {'error': 'Materyal yüklenirken beklenmeyen bir hata oluştu.'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
 
         return Response(result['payload'], status=result['status_code'])
 
@@ -144,6 +159,28 @@ class InstructorArchiveView(APIView):
             request=request,
         )
         return Response(archive, status=status.HTTP_200_OK)
+
+
+class InstructorMaterialDeleteView(APIView):
+    permission_classes = [IsInstructorRole]
+
+    def delete(self, request, material_id):
+        try:
+            instructor_material_delete(instructor=request.user, material_id=material_id)
+        except EducationServiceError as exc:
+            return Response({'error': str(exc)}, status=exc.status_code)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class InstructorTaskDeleteView(APIView):
+    permission_classes = [IsInstructorRole]
+
+    def delete(self, request, task_id):
+        try:
+            instructor_task_delete(instructor=request.user, task_id=task_id)
+        except EducationServiceError as exc:
+            return Response({'error': str(exc)}, status=exc.status_code)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class InstructorStudentListView(APIView):
@@ -232,11 +269,76 @@ class StudentCertificateDownloadView(APIView):
         if not certificate.certificate_file:
             return Response({'error': 'Sertifika dosyası bulunamadı.'}, status=status.HTTP_404_NOT_FOUND)
 
+        try:
+            file_handle = certificate.certificate_file.open('rb')
+        except (FileNotFoundError, OSError):
+            return Response(
+                {'error': 'Sertifika dosyası depolama alanında bulunamadı.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
         return FileResponse(
-            certificate.certificate_file.open('rb'),
+            file_handle,
             as_attachment=True,
             filename=f'TOMER_{certificate.level}_Sertifika.pdf',
             content_type='application/pdf',
+        )
+
+
+def _stream_protected_file(file_field, *, fallback_name):
+    if not file_field or not file_field.name:
+        return Response({'error': 'Dosya bulunamadı.'}, status=status.HTTP_404_NOT_FOUND)
+    try:
+        file_handle = file_field.open('rb')
+    except (FileNotFoundError, OSError):
+        return Response(
+            {'error': 'Dosya depolama alanında bulunamadı.'},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    filename = Path(file_field.name).name or fallback_name
+    content_type, _ = mimetypes.guess_type(filename)
+    return FileResponse(
+        file_handle,
+        as_attachment=True,
+        filename=filename,
+        content_type=content_type or 'application/octet-stream',
+    )
+
+
+class CourseMaterialDownloadView(APIView):
+    permission_classes = [IsAuthenticated, IsPasswordChangeCompleted]
+
+    def get(self, request, material_id):
+        try:
+            material = course_material_for_download_get(
+                user=request.user,
+                material_id=material_id,
+            )
+        except EducationServiceError as exc:
+            return Response({'error': str(exc)}, status=exc.status_code)
+
+        return _stream_protected_file(
+            material.file,
+            fallback_name=f'material_{material.id}',
+        )
+
+
+class InstructorTaskDownloadView(APIView):
+    permission_classes = [IsAuthenticated, IsPasswordChangeCompleted]
+
+    def get(self, request, task_id):
+        try:
+            task = instructor_task_for_download_get(
+                user=request.user,
+                task_id=task_id,
+            )
+        except EducationServiceError as exc:
+            return Response({'error': str(exc)}, status=exc.status_code)
+
+        return _stream_protected_file(
+            task.file,
+            fallback_name=f'task_{task.id}',
         )
 
 
@@ -250,7 +352,7 @@ class InstructorLiveClassView(APIView):
                 'id': active.id,
                 'meet_link': active.meet_link,
                 'is_active': True,
-                'created_at': active.created_at.strftime('%d %B %Y - %H:%M'),
+                'created_at': format_tr_datetime_verbose(active.created_at),
             })
         return Response({'is_active': False, 'meet_link': None})
 
@@ -295,7 +397,7 @@ class StudentLiveClassView(APIView):
                 'is_active': True,
                 'meet_link': active_live.meet_link,
                 'instructor_name': f'{active_live.instructor.first_name} {active_live.instructor.last_name}',
-                'created_at': active_live.created_at.strftime('%d %B %Y - %H:%M'),
+                'created_at': format_tr_datetime_verbose(active_live.created_at),
             })
 
         return Response({

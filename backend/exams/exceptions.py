@@ -21,3 +21,7 @@ class ExamPermissionError(ExamServiceError):
 
 class ExamNotFoundError(ExamServiceError):
     status_code = 404
+
+
+class ExamGoneError(ExamServiceError):
+    status_code = 410

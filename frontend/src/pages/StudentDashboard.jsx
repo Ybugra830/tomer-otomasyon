@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { api } from '../services/AdminExamApi';
+import { api } from '../services/api';
 import {
   BookOpen,
   Headphones,
@@ -74,7 +74,7 @@ const StudentDashboard = () => {
     if (authUser?.ad && authUser?.soyad) return `${authUser.ad} ${authUser.soyad}`;
     if (authUser?.first_name) return authUser.first_name;
     if (authUser?.username) return authUser.username;
-    return localStorage.getItem('studentName') || 'Öğrenci';
+    return 'Öğrenci';
   })();
 
   // Dinamik olarak backend'den islenen statuler kullanildigi icin statik liste silindi
@@ -162,7 +162,14 @@ const StudentDashboard = () => {
                       <div className="flex items-center gap-1.5"><Clock className="w-4 h-4 text-slate-400" />{durationText}</div>
                       <div className="flex items-center gap-1.5"><HelpCircle className="w-4 h-4 text-slate-400" />{questionsText}</div>
                     </div>
-                    <button onClick={() => navigate(`/sinav-coz/${exam.id}`)} className={`w-full py-3 text-white font-semibold rounded-xl text-sm ${btnClass}`}>
+                    <button
+                      onClick={() =>
+                        navigate(`/sinav-coz/${exam.id}`, {
+                          state: { assignmentId: assignment.id },
+                        })
+                      }
+                      className={`w-full py-3 text-white font-semibold rounded-xl text-sm ${btnClass}`}
+                    >
                       Sınava Başla
                     </button>
                   </div>

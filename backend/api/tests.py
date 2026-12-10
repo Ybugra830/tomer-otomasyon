@@ -154,6 +154,8 @@ class ApiAndEducationRBACSecurityTests(TestCase):
                     403,
                 )
 
+        self.student.student_profile.confirmed_level = 'A1'
+        self.student.student_profile.save(update_fields=['confirmed_level'])
         self.client.force_authenticate(self.student)
         post_response = self.client.post(
             '/api/education/notes/',
@@ -254,39 +256,40 @@ class AdminSingleSourceAndPaginationTests(TestCase):
         self.assertEqual(approve_resp.status_code, 200)
         self.assertEqual(approve_resp.data['durum'], 'ONAYLANDI')
 
-        # Reddetme (kullanıcı silinmez, REDDEDILDI olarak kalır)
-        reject_resp = self.client.post(
-            f'/api/basvuru-incele/{self.to_reject_student.username}/',
-            {'action': 'reject'},
-            format='json',
-        )
+        # Reddetme (Madde 10: kullanıcı ve bağlı kayıtları veritabanından kalıcı olarak silinir)
+        rejected_user_id = self.to_reject_student.id
+        rejected_username = self.to_reject_student.username
+        with self.captureOnCommitCallbacks(execute=True):
+            reject_resp = self.client.post(
+                f'/api/basvuru-incele/{rejected_username}/',
+                {'action': 'reject'},
+                format='json',
+            )
         self.assertEqual(reject_resp.status_code, 200)
-        self.assertEqual(reject_resp.data['durum'], 'REDDEDILDI')
+        self.assertEqual(reject_resp.data['durum'], 'SILINDI')
+        self.assertTrue(reject_resp.data['deleted'])
 
-        # Dashboard & StudentManagement tutarlılık ve kalıcılık kontrolü
+        # Kullanıcı, profil ve olay günlüğü tamamen temizlenmiş olmalı
+        self.assertFalse(CustomUser.objects.filter(id=rejected_user_id).exists())
+        self.assertFalse(
+            ExperimentEventLog.objects.filter(target_id=str(rejected_user_id)).exists()
+        )
+
+        # Dashboard & StudentManagement tutarlılık kontrolü
         stats_after = self.client.get('/api/admin/dashboard-stats/').data
         self.assertEqual(stats_after['pending_approvals'], 0)
         self.assertEqual(stats_after['approved_students'], 2)
-        self.assertEqual(stats_after['rejected_students'], 1)
+        self.assertEqual(stats_after['rejected_students'], 0)
 
         rejected_list = self.client.get('/api/admin-dashboard-bekleyenler/?status=REDDEDILDI').data
-        self.assertEqual(rejected_list['count'], 1)
-        self.assertEqual(rejected_list['results'][0]['tc'], self.to_reject_student.username)
+        self.assertEqual(rejected_list['count'], 0)
 
-        # ExperimentEventLog kayıtları
+        # Onay için ExperimentEventLog kaydı mevcut
         self.assertTrue(
             ExperimentEventLog.objects.filter(
                 action_type='ADMIN_STUDENT_APPROVE',
                 actor=self.admin,
                 target_id=str(self.pending_student.id),
-                is_success=True,
-            ).exists()
-        )
-        self.assertTrue(
-            ExperimentEventLog.objects.filter(
-                action_type='ADMIN_STUDENT_REJECT',
-                actor=self.admin,
-                target_id=str(self.to_reject_student.id),
                 is_success=True,
             ).exists()
         )
@@ -313,3 +316,137 @@ class HealthCheckApiTests(TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.data, {'status': 'error', 'database': 'error'})
         self.assertIn('no-store', response['Cache-Control'])
+
+
+class P0ApiApplicationAndSerializerTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+
+    def test_api_serializers_importable_and_process_application_validates_and_creates_profile(self):
+        import shutil
+        import tempfile
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.test import override_settings
+        from api.models import Aday, Dil, Seviye, Sube
+
+        dil = Dil.objects.create(ad='İngilizce')
+        seviye = Seviye.objects.create(ad='B1')
+        sube = Sube.objects.create(ad='Merkez', egitim_sekli='YUZYUZE')
+        admin = CustomUser.objects.create_user(
+            username='p0-api-admin',
+            password='AdminPassword123!',
+            user_type='ADMIN',
+            is_staff=True,
+        )
+
+        temp_dir = tempfile.mkdtemp()
+        self.addCleanup(lambda: shutil.rmtree(temp_dir, ignore_errors=True))
+        with override_settings(MEDIA_ROOT=temp_dir):
+            bad_file_resp = self.client.post(
+                '/api/basvuru-yap/',
+                {
+                    'tc_pasaport_no': '55544433322',
+                    'ad': 'Deniz',
+                    'soyad': 'Kaya',
+                    'password': 'StrongPassword123!',
+                    'basvuru_tipi': 'Kurs Ön Kayıt',
+                    'egitim_sekli': 'Yüz Yüze',
+                    'kimlik_dosyasi': SimpleUploadedFile('evil.exe', b'MZ-binary'),
+                },
+                format='multipart',
+            )
+            self.assertEqual(bad_file_resp.status_code, 400)
+
+            ok_resp = self.client.post(
+                '/api/basvuru-yap/',
+                {
+                    'tc_pasaport_no': '55544433322',
+                    'ad': 'Deniz',
+                    'soyad': 'Kaya',
+                    'eposta': 'deniz@example.com',
+                    'telefon1': '05551234567',
+                    'password': 'StrongPassword123!',
+                    'basvuru_tipi': 'Kurs Ön Kayıt',
+                    'egitim_sekli': 'Yüz Yüze',
+                    'dil': str(dil.id),
+                    'seviye': str(seviye.id),
+                    'sube': str(sube.id),
+                    'kimlik_dosyasi': SimpleUploadedFile('kimlik.pdf', b'%PDF-1.4-valid-doc'),
+                },
+                format='multipart',
+            )
+            self.assertEqual(ok_resp.status_code, 201)
+
+            user = CustomUser.objects.select_related('student_profile').get(username='55544433322')
+            self.assertFalse(user.is_active)
+            self.assertEqual(user.student_profile.language, 'İngilizce')
+            self.assertEqual(user.student_profile.level, 'B1')
+            self.assertEqual(user.student_profile.estimated_level, 'B1')
+            self.assertTrue(user.student_profile.identity_document.name)
+            with user.student_profile.identity_document.open('rb') as handle:
+                self.assertEqual(handle.read(), b'%PDF-1.4-valid-doc')
+
+            # Duplicate TC/pasaport MUST NOT overwrite existing Aday
+            dup_resp = self.client.post(
+                '/api/basvuru-yap/',
+                {
+                    'tc_pasaport_no': '55544433322',
+                    'ad': 'Saldırgan',
+                    'soyad': 'Değiştir',
+                    'password': 'StrongPassword123!',
+                    'basvuru_tipi': 'Kurs Ön Kayıt',
+                    'egitim_sekli': 'Yüz Yüze',
+                },
+                format='multipart',
+            )
+            self.assertEqual(dup_resp.status_code, 400)
+            aday = Aday.objects.get(tc_pasaport_no='55544433322')
+            self.assertEqual(aday.ad, 'Deniz')
+
+            self.client.force_authenticate(admin)
+            detail_resp = self.client.get('/api/basvuru-detay/55544433322/')
+            self.assertEqual(detail_resp.status_code, 200)
+            self.assertIn('/api/accounts/documents/', detail_resp.data['basvurular'][0]['kimlik_dosyasi_download_url'])
+
+    def test_p1_6_instructor_dashboard_summary_has_no_fake_unread_messages(self):
+        instructor = CustomUser.objects.create_user(
+            username='dash-no-msg-inst',
+            password='StrongPassword123!',
+            user_type='INSTRUCTOR',
+            is_active=True,
+        )
+        instructor.instructor_profile.department = 'turkce'
+        instructor.instructor_profile.save()
+
+        self.client.force_authenticate(instructor)
+        resp = self.client.get('/api/instructor-dashboard-summary/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotIn('unread_messages', resp.data['stats'])
+        self.assertIn('active_students', resp.data['stats'])
+        self.assertIn('pending_assignments', resp.data['stats'])
+
+
+class P2InfrastructureConfigTests(TestCase):
+    def test_p2_turkish_locale_timezone_and_optional_redis_cache_config(self):
+        from django.conf import settings
+        from tomer_core.settings import build_caches_config
+
+        self.assertEqual(settings.LANGUAGE_CODE, 'tr-tr')
+        self.assertEqual(settings.TIME_ZONE, 'Europe/Istanbul')
+        self.assertTrue(settings.USE_I18N)
+        self.assertTrue(settings.USE_TZ)
+
+        local_cache = build_caches_config('')
+        self.assertEqual(
+            local_cache['default']['BACKEND'],
+            'django.core.cache.backends.locmem.LocMemCache',
+        )
+
+        redis_cache = build_caches_config('redis://localhost:6379/1')
+        self.assertEqual(
+            redis_cache['default']['BACKEND'],
+            'django.core.cache.backends.redis.RedisCache',
+        )
+        self.assertEqual(redis_cache['default']['LOCATION'], 'redis://localhost:6379/1')
+

@@ -1,14 +1,13 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import logo from '../assets/logo.png';
-import { useDispatch } from 'react-redux';
-import { login } from '../store/slices/authSlice';
-import { api, storeAuthTokens } from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import { api, clearAuthTokens, storeAuthTokens } from '../services/api';
 import { Loader2, AlertCircle, CheckCircle2, User, GraduationCap } from 'lucide-react';
 
 export default function LoginPage() {
   const navigate = useNavigate();
-  const dispatch = useDispatch();
+  const { login } = useAuth();
 
   const [activeTab, setActiveTab] = useState('student'); // 'student' or 'instructor'
   const [formData, setFormData] = useState({
@@ -57,20 +56,16 @@ export default function LoginPage() {
 
         if (response.status === 200) {
           setStatus('success');
+          clearAuthTokens();
           storeAuthTokens(response.data.access, response.data.refresh);
-          const profileResponse = await api.get('accounts/profile/');
-          dispatch(login({
+          const profileResponse = await api.get('accounts/me/');
+          login({
             ...response.data,
-            user: profileResponse.data.user,
+            user: profileResponse.data.user || profileResponse.data,
             profile: profileResponse.data,
-          }));
+          });
 
-          if (response.data.user) {
-            localStorage.setItem('studentName', `${response.data.user.ad} ${response.data.user.soyad}`);
-            localStorage.setItem('is_active', 'true');
-          }
-
-          navigate('/ogrenci-panel');
+          navigate('/ogrenci-panel', { replace: true });
         } else {
           setStatus('error');
           setErrorMessage(response.data?.error || 'Giriş başarısız.');
@@ -94,24 +89,23 @@ export default function LoginPage() {
 
         if (response.status === 200) {
           setStatus('success');
+          clearAuthTokens();
           storeAuthTokens(response.data.access, response.data.refresh);
-          const profileResponse = await api.get('accounts/profile/');
-          dispatch(login({
+          const profileResponse = await api.get('accounts/me/');
+          login({
             ...response.data,
-            user: profileResponse.data.user,
+            user: profileResponse.data.user || profileResponse.data,
             profile: profileResponse.data,
-          }));
+          });
 
-          if (response.data.user) {
-            localStorage.setItem('instructorName', `${response.data.user.ad} ${response.data.user.soyad}`);
-            localStorage.setItem('is_active', 'true');
-          }
-
-          // Yönlendirme mantığı: İlk giriş veya zorunlu şifre değişikliği ise şifre belirlemeye yolla
-          if (response.data.must_change_password || response.data.is_first_login) {
-            setTimeout(() => navigate('/sifre-belirle'), 1000);
+          // Yönlendirme mantığı: Zorunlu şifre değişikliği varsa şifre belirlemeye yolla
+          const needsPasswordChange = Boolean(
+            profileResponse.data?.must_change_password || response.data.must_change_password
+          );
+          if (needsPasswordChange) {
+            navigate('/sifre-belirle', { replace: true });
           } else {
-            setTimeout(() => navigate('/egitmen-panel'), 1000);
+            navigate('/egitmen-panel', { replace: true });
           }
         } else {
           setStatus('error');

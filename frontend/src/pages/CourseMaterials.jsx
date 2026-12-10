@@ -1,13 +1,18 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import StudentSidebar from '../components/StudentSidebar';
-import { Search, Filter, FileText, Headphones, Download, PlayCircle, NotebookPen, CheckCircle2, X, Loader2 } from 'lucide-react';
+import { Search, Filter, FileText, Headphones, Download, PlayCircle, NotebookPen, CheckCircle2, X, Loader2, AlertCircle, RefreshCw } from 'lucide-react';
 import { api } from '../services/api';
+import { downloadAuthenticatedFile } from '../utils/fileDownload';
+import { useExperimentLogger } from '../hooks/useExperimentLogger';
 
 const CourseMaterials = () => {
+  const { startTask, finishTask } = useExperimentLogger({ taskCode: 'G3' });
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState('Tümü');
   const [materialsData, setMaterialsData] = useState({});
   const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [downloadingId, setDownloadingId] = useState(null);
 
   // Not Modal State'leri
   const [activeNoteModal, setActiveNoteModal] = useState(false);
@@ -18,20 +23,59 @@ const CourseMaterials = () => {
   const [noteSaved, setNoteSaved] = useState(false);
 
   // Materyalleri API'den çek
-  useEffect(() => {
-    const fetchMaterials = async () => {
-      setIsLoading(true);
-      try {
-        const response = await api.get('education/materials/');
-        setMaterialsData(response.data);
-      } catch (error) {
-        console.error("Materyaller çekilemedi", error);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    fetchMaterials();
+  const fetchMaterials = useCallback(async () => {
+    setIsLoading(true);
+    setError('');
+    try {
+      const response = await api.get('education/materials/');
+      setMaterialsData(response.data && typeof response.data === 'object' ? response.data : {});
+    } catch (err) {
+      console.error("Materyaller çekilemedi", err);
+      setError(
+        err.response?.data?.error ||
+        err.response?.data?.detail ||
+        'Ders materyalleri yüklenemedi. Lütfen tekrar deneyin.'
+      );
+    } finally {
+      setIsLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    startTask({ taskCode: 'G3' });
+    fetchMaterials();
+  }, [fetchMaterials, startTask]);
+
+  const handleDownloadMaterial = async (item) => {
+    const targetUrl = item.download_url || item.file_url;
+    if (!targetUrl) return;
+    setDownloadingId(item.id);
+    setError('');
+    try {
+      await downloadAuthenticatedFile(targetUrl, item.title);
+      await finishTask({
+        taskCode: 'G3',
+        actionType: 'MATERIAL_DOWNLOAD',
+        targetType: 'CourseMaterial',
+        targetId: item.id,
+        isSuccess: true,
+        metadata: { title: item.title },
+      });
+      startTask({ taskCode: 'G3' });
+    } catch (err) {
+      await finishTask({
+        taskCode: 'G3',
+        actionType: 'MATERIAL_DOWNLOAD',
+        targetType: 'CourseMaterial',
+        targetId: item.id,
+        isSuccess: false,
+        errorType: 'MATERIAL_DOWNLOAD_ERROR',
+      });
+      setError(err.response?.data?.error || 'Materyal indirilemedi. Lütfen tekrar deneyin.');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
 
   // Not modalını aç ve mevcut notu çek
   const handleOpenNoteModal = async (material) => {
@@ -89,11 +133,15 @@ const CourseMaterials = () => {
 
   // Tüm materyalleri tek bir dizide toplayıp filtreleme
   let allMaterials = [];
-  Object.keys(materialsData).forEach(cat => {
-    materialsData[cat].forEach(mat => {
-      allMaterials.push({ ...mat, category: cat });
+  if (materialsData && typeof materialsData === 'object') {
+    Object.keys(materialsData).forEach(cat => {
+      if (Array.isArray(materialsData[cat])) {
+        materialsData[cat].forEach(mat => {
+          allMaterials.push({ ...mat, category: cat });
+        });
+      }
     });
-  });
+  }
 
   const filteredMaterials = allMaterials.filter(item => {
     const matchesSearch = item.title.toLowerCase().includes(searchTerm.toLowerCase());
@@ -175,6 +223,23 @@ const CourseMaterials = () => {
             </div>
           </div>
 
+          {error && (
+            <div className="flex items-center justify-between gap-4 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-rose-700">
+              <div className="flex items-center gap-2 text-sm font-bold">
+                <AlertCircle className="h-5 w-5 shrink-0" />
+                {error}
+              </div>
+              <button
+                type="button"
+                onClick={fetchMaterials}
+                className="flex shrink-0 items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-sm font-bold text-white hover:bg-rose-700 transition"
+              >
+                <RefreshCw className="h-4 w-4" />
+                Tekrar Dene
+              </button>
+            </div>
+          )}
+
           {/* Materyallerin Listelenmesi */}
           {isLoading ? (
             <div className="text-center py-20 bg-white rounded-2xl border border-slate-100 shadow-sm flex flex-col items-center">
@@ -213,10 +278,15 @@ const CourseMaterials = () => {
                             <h3 className="font-bold text-slate-800 text-sm md:text-base truncate group-hover:text-indigo-600 transition-colors" title={item.title}>
                               {item.title}
                             </h3>
-                            <div className="flex items-center gap-3 mt-1.5 text-xs text-slate-500 font-semibold">
+                            <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs text-slate-500 font-semibold">
                               <span className={`uppercase px-2 py-0.5 rounded tracking-wide font-bold ${getTypeBadgeColor(iconType)}`}>
                                 {getTypeLabel(iconType)}
                               </span>
+                              {item.level && (
+                                <span className="uppercase px-2 py-0.5 rounded tracking-wide font-bold bg-indigo-50 text-indigo-700 border border-indigo-100">
+                                  {item.level}
+                                </span>
+                              )}
                               {item.file_size && <span>{item.file_size}</span>}
                               {item.created_at && <span className="text-slate-400">{item.created_at}</span>}
                             </div>
@@ -233,16 +303,20 @@ const CourseMaterials = () => {
                               <NotebookPen className="w-4 h-4" />
                             </button>
 
-                            {item.file_url && (
-                              <a
-                                href={item.file_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="w-10 h-10 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center hover:bg-indigo-600 hover:text-white transition-colors duration-300 shadow-sm focus:outline-none border border-indigo-200"
+                            {(item.download_url || item.file_url) && (
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadMaterial(item)}
+                                disabled={downloadingId === item.id}
+                                className="w-10 h-10 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center hover:bg-indigo-600 hover:text-white transition-colors duration-300 shadow-sm focus:outline-none border border-indigo-200 disabled:opacity-50"
                                 title="İndir / Aç"
                               >
-                                <Download className="w-5 h-5" />
-                              </a>
+                                {downloadingId === item.id ? (
+                                  <Loader2 className="w-4 h-4 animate-spin" />
+                                ) : (
+                                  <Download className="w-5 h-5" />
+                                )}
+                              </button>
                             )}
                           </div>
                         </div>

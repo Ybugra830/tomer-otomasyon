@@ -107,7 +107,7 @@ class InstructorTaskApiTests(APITestCase):
             format='multipart',
         )
 
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(InstructorTask.objects.count(), 0)
 
     def test_student_only_sees_own_incomplete_tasks(self):
@@ -131,7 +131,8 @@ class InstructorTaskApiTests(APITestCase):
         self.assertEqual([row['id'] for row in response.data], [visible.id])
         self.assertEqual(response.data[0]['file_name'], 'reading.pdf')
         self.assertEqual(response.data[0]['file_kind'], 'pdf')
-        self.assertIn('/media/', response.data[0]['file_url'])
+        self.assertIn(f'/api/education/tasks/{visible.id}/download/', response.data[0]['file_url'])
+        self.assertNotIn('/media/', response.data[0]['file_url'])
 
     def test_legacy_task_without_file_is_returned_safely(self):
         task = InstructorTask.objects.create(
@@ -298,7 +299,7 @@ class StudentCertificateApiTests(APITestCase):
         )
 
         self.assertEqual(above_level.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(other_department.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(other_department.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(no_confirmed_level.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertFalse(StudentCertificate.objects.exists())
 
@@ -549,3 +550,402 @@ class Phase3EducationPerformanceAndEventLogTests(APITestCase):
             for item in items
         ]
         self.assertNotIn('Almanca İzole Materyal', all_titles)
+
+
+class P0EducationSecurityAndLevelGateTests(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.media_root = tempfile.mkdtemp()
+        cls.settings_override = override_settings(MEDIA_ROOT=cls.media_root)
+        cls.settings_override.enable()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.settings_override.disable()
+        shutil.rmtree(cls.media_root, ignore_errors=True)
+        super().tearDownClass()
+
+    def setUp(self):
+        from .models import CourseMaterial, MaterialCategory
+
+        self.instructor_en = CustomUser.objects.create_user(
+            username='p0-edu-inst-en',
+            password='Password123!',
+            user_type='INSTRUCTOR',
+        )
+        self.instructor_en.instructor_profile.department = 'ingilizce'
+        self.instructor_en.instructor_profile.save(update_fields=['department'])
+
+        self.instructor_de = CustomUser.objects.create_user(
+            username='p0-edu-inst-de',
+            password='Password123!',
+            user_type='INSTRUCTOR',
+        )
+        self.instructor_de.instructor_profile.department = 'almanca'
+        self.instructor_de.instructor_profile.save(update_fields=['department'])
+
+        self.unconfirmed_student = CustomUser.objects.create_user(
+            username='p0-edu-unconfirmed',
+            password='Password123!',
+            user_type='STUDENT',
+        )
+        self.unconfirmed_student.student_profile.language = 'İngilizce'
+        self.unconfirmed_student.student_profile.level = 'B1'
+        self.unconfirmed_student.student_profile.save(update_fields=['language', 'level'])
+
+        self.b1_student = CustomUser.objects.create_user(
+            username='p0-edu-b1',
+            password='Password123!',
+            user_type='STUDENT',
+        )
+        self.b1_student.student_profile.language = 'İngilizce'
+        self.b1_student.student_profile.level = 'B1'
+        self.b1_student.student_profile.confirmed_level = 'B1'
+        self.b1_student.student_profile.save(update_fields=['language', 'level', 'confirmed_level'])
+
+        self.category = MaterialCategory.objects.create(name='Gramer', icon_type='pdf')
+        self.mat_a1 = CourseMaterial.objects.create(
+            title='A1 English PDF',
+            category=self.category,
+            language='ingilizce',
+            level='A1',
+            file=SimpleUploadedFile('a1.pdf', b'%PDF-1.4 a1'),
+            uploaded_by=self.instructor_en,
+        )
+        self.mat_b1 = CourseMaterial.objects.create(
+            title='B1 English PDF',
+            category=self.category,
+            language='ingilizce',
+            level='B1',
+            file=SimpleUploadedFile('b1.pdf', b'%PDF-1.4 b1'),
+            uploaded_by=self.instructor_en,
+        )
+        self.mat_c1 = CourseMaterial.objects.create(
+            title='C1 English PDF',
+            category=self.category,
+            language='ingilizce',
+            level='C1',
+            file=SimpleUploadedFile('c1.pdf', b'%PDF-1.4 c1'),
+            uploaded_by=self.instructor_en,
+        )
+        self.mat_de = CourseMaterial.objects.create(
+            title='B1 German PDF',
+            category=self.category,
+            language='almanca',
+            level='B1',
+            file=SimpleUploadedFile('de.pdf', b'%PDF-1.4 de'),
+            uploaded_by=self.instructor_de,
+        )
+
+    def test_materials_require_confirmed_level_and_enforce_cumulative_level_gate(self):
+        self.client.force_authenticate(self.unconfirmed_student)
+        unconfirmed_resp = self.client.get('/api/education/materials/')
+        self.assertEqual(unconfirmed_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(unconfirmed_resp.data, {})
+
+        a1_student = CustomUser.objects.create_user(
+            username='p0-edu-a1',
+            password='Password123!',
+            user_type='STUDENT',
+        )
+        a1_student.student_profile.language = 'İngilizce'
+        a1_student.student_profile.level = 'A1'
+        a1_student.student_profile.confirmed_level = 'A1'
+        a1_student.student_profile.save(update_fields=['language', 'level', 'confirmed_level'])
+
+        c2_student = CustomUser.objects.create_user(
+            username='p0-edu-c2',
+            password='Password123!',
+            user_type='STUDENT',
+        )
+        c2_student.student_profile.language = 'İngilizce'
+        c2_student.student_profile.level = 'C2'
+        c2_student.student_profile.confirmed_level = 'C2'
+        c2_student.student_profile.save(update_fields=['language', 'level', 'confirmed_level'])
+
+        self.client.force_authenticate(a1_student)
+        a1_resp = self.client.get('/api/education/materials/')
+        self.assertEqual(a1_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual([item['title'] for item in a1_resp.data.get('Gramer', [])], ['A1 English PDF'])
+        self.assertEqual(self.client.get(f'/api/education/materials/{self.mat_b1.id}/download/').status_code, 403)
+
+        self.client.force_authenticate(self.b1_student)
+        b1_resp = self.client.get('/api/education/materials/')
+        self.assertEqual(b1_resp.status_code, status.HTTP_200_OK)
+        titles = {item['title'] for item in b1_resp.data.get('Gramer', [])}
+        self.assertEqual(titles, {'A1 English PDF', 'B1 English PDF'})
+        self.assertEqual(self.client.get(f'/api/education/materials/{self.mat_c1.id}/download/').status_code, 403)
+
+        self.client.force_authenticate(c2_student)
+        c2_resp = self.client.get('/api/education/materials/')
+        self.assertEqual(c2_resp.status_code, status.HTTP_200_OK)
+        c2_titles = {item['title'] for item in c2_resp.data.get('Gramer', [])}
+        self.assertEqual(c2_titles, {'A1 English PDF', 'B1 English PDF', 'C1 English PDF'})
+        self.assertEqual(self.client.get(f'/api/education/materials/{self.mat_b1.id}/download/').status_code, 200)
+        self.assertEqual(self.client.get(f'/api/education/materials/{self.mat_de.id}/download/').status_code, 403)
+
+    def test_student_note_enforces_material_access_and_rejects_bad_material_id(self):
+        self.client.force_authenticate(self.b1_student)
+        self.assertEqual(self.client.get('/api/education/notes/?material_id=abc').status_code, 400)
+        self.assertEqual(self.client.get(f'/api/education/notes/?material_id={self.mat_c1.id}').status_code, 403)
+        self.assertEqual(
+            self.client.post('/api/education/notes/', {'material_id': self.mat_de.id, 'note_text': 'hack'}, format='json').status_code,
+            403,
+        )
+        ok = self.client.post(
+            '/api/education/notes/',
+            {'material_id': self.mat_b1.id, 'note_text': 'my b1 note'},
+            format='json',
+        )
+        self.assertEqual(ok.status_code, 200)
+
+    def test_all_class_upload_validates_files_and_individual_does_not_create_category(self):
+        from .models import CourseMaterial, MaterialCategory
+
+        initial_categories = MaterialCategory.objects.count()
+        self.client.force_authenticate(self.instructor_en)
+
+        bad_ext = self.client.post(
+            '/api/education/instructor/upload/',
+            {
+                'title': 'Malicious HTML',
+                'target': 'all_class',
+                'materialType': 'OzelKategori',
+                'level': 'B1',
+                'file': SimpleUploadedFile('xss.html', b'<script>alert(1)</script>'),
+            },
+            format='multipart',
+        )
+        self.assertEqual(bad_ext.status_code, 400)
+        self.assertEqual(CourseMaterial.objects.filter(title='Malicious HTML').count(), 0)
+
+        task_resp = self.client.post(
+            '/api/education/instructor/upload/',
+            {
+                'title': 'Bireysel Görev',
+                'target': 'individual',
+                'student_id': self.b1_student.id,
+                'materialType': 'BireyselKategori',
+                'file': SimpleUploadedFile('task.pdf', b'%PDF-1.4 task'),
+            },
+            format='multipart',
+        )
+        self.assertEqual(task_resp.status_code, 201)
+        self.assertEqual(MaterialCategory.objects.count(), initial_categories)
+
+    def test_live_class_rejects_javascript_scheme_and_accepts_https(self):
+        self.client.force_authenticate(self.instructor_en)
+        bad_resp = self.client.post(
+            '/api/education/instructor/live-class/',
+            {'meet_link': 'javascript:alert(1)'},
+            format='json',
+        )
+        self.assertEqual(bad_resp.status_code, 400)
+
+        ok_resp = self.client.post(
+            '/api/education/instructor/live-class/',
+            {'meet_link': 'https://meet.google.com/abc-defg-hij'},
+            format='json',
+        )
+        self.assertEqual(ok_resp.status_code, 201)
+
+    def test_task_patch_false_string_does_not_mark_completed(self):
+        task = InstructorTask.objects.create(
+            instructor=self.instructor_en,
+            student=self.b1_student,
+            title='Keep Open',
+            task_type='okuma',
+            is_completed=False,
+        )
+        self.client.force_authenticate(self.b1_student)
+        resp = self.client.patch(
+            '/api/education/student/tasks/',
+            {'task_id': task.id, 'is_completed': 'false'},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, 200)
+        task.refresh_from_db()
+        self.assertFalse(task.is_completed)
+
+    def test_authenticated_material_and_task_download_permissions(self):
+        task = InstructorTask.objects.create(
+            instructor=self.instructor_en,
+            student=self.b1_student,
+            title='Private Task',
+            task_type='okuma',
+            file=SimpleUploadedFile('private_task.pdf', b'%PDF-1.4 private-task'),
+        )
+        mat_url = f'/api/education/materials/{self.mat_b1.id}/download/'
+        task_url = f'/api/education/tasks/{task.id}/download/'
+
+        self.assertEqual(self.client.get(mat_url).status_code, 401)
+        self.assertEqual(self.client.get(task_url).status_code, 401)
+
+        self.client.force_authenticate(self.unconfirmed_student)
+        self.assertEqual(self.client.get(mat_url).status_code, 403)
+        self.assertEqual(self.client.get(task_url).status_code, 403)
+
+        self.client.force_authenticate(self.instructor_de)
+        self.assertEqual(self.client.get(mat_url).status_code, 403)
+        self.assertEqual(self.client.get(task_url).status_code, 403)
+
+        self.client.force_authenticate(self.b1_student)
+        ok_mat = self.client.get(mat_url)
+        ok_task = self.client.get(task_url)
+        self.assertEqual(ok_mat.status_code, 200)
+        self.assertTrue(b''.join(ok_mat.streaming_content).startswith(b'%PDF-1.4 b1'))
+        self.assertEqual(ok_task.status_code, 200)
+        self.assertTrue(b''.join(ok_task.streaming_content).startswith(b'%PDF-1.4 private-task'))
+
+    def test_direct_media_url_returns_404_even_with_debug_true_and_serializers_use_protected_urls(self):
+        from django.test import override_settings
+
+        with override_settings(DEBUG=True):
+            self.assertEqual(self.client.get(self.mat_b1.file.url).status_code, 404)
+
+        self.client.force_authenticate(self.b1_student)
+        mat_list = self.client.get('/api/education/materials/').data
+        b1_items = [item for items in mat_list.values() for item in items]
+        self.assertTrue(b1_items)
+        for item in b1_items:
+            self.assertIn(f"/api/education/materials/{item['id']}/download/", item['file_url'])
+            self.assertNotIn('/media/', item['file_url'])
+
+    def test_item_11_dynamic_live_class_status_is_branch_scoped_and_toggles(self):
+        # 1. Başlangıçta aktif yayın yok -> is_active=False
+        self.client.force_authenticate(self.b1_student)
+        initial = self.client.get('/api/education/student/live-class/')
+        self.assertEqual(initial.status_code, 200)
+        self.assertFalse(initial.data['is_active'])
+
+        # 2. Farklı branştaki (Almanca) eğitmen canlı yayın açarsa İngilizce öğrencide hala False
+        self.client.force_authenticate(self.instructor_de)
+        de_start = self.client.post(
+            '/api/education/instructor/live-class/',
+            {'meet_link': 'https://meet.google.com/de-live-room'},
+            format='json',
+        )
+        self.assertEqual(de_start.status_code, 201)
+
+        self.client.force_authenticate(self.b1_student)
+        other_branch = self.client.get('/api/education/student/live-class/')
+        self.assertEqual(other_branch.status_code, 200)
+        self.assertFalse(other_branch.data['is_active'])
+
+        # 3. Öğrencinin kendi branşındaki (İngilizce) eğitmen yayın açarsa True
+        self.client.force_authenticate(self.instructor_en)
+        en_start = self.client.post(
+            '/api/education/instructor/live-class/',
+            {'meet_link': 'https://meet.google.com/en-live-room'},
+            format='json',
+        )
+        self.assertEqual(en_start.status_code, 201)
+
+        self.client.force_authenticate(self.b1_student)
+        active_resp = self.client.get('/api/education/student/live-class/')
+        self.assertEqual(active_resp.status_code, 200)
+        self.assertTrue(active_resp.data['is_active'])
+        self.assertEqual(active_resp.data['meet_link'], 'https://meet.google.com/en-live-room')
+
+        # 4. Eğitmen yayını sonlandırınca tekrar False
+        self.client.force_authenticate(self.instructor_en)
+        end_resp = self.client.patch('/api/education/instructor/live-class/', {}, format='json')
+        self.assertEqual(end_resp.status_code, 200)
+
+        self.client.force_authenticate(self.b1_student)
+        after_end = self.client.get('/api/education/student/live-class/')
+        self.assertEqual(after_end.status_code, 200)
+        self.assertFalse(after_end.data['is_active'])
+
+    def test_p2_instructor_can_delete_own_material_and_task_with_ownership_enforcement(self):
+        import os
+        from .models import CourseMaterial
+
+        task = InstructorTask.objects.create(
+            instructor=self.instructor_en,
+            student=self.b1_student,
+            title='Silinecek Görev',
+            task_type='okuma',
+            file=SimpleUploadedFile('del_task.pdf', b'%PDF-1.4 del-task'),
+        )
+        mat_path = self.mat_a1.file.path
+        task_path = task.file.path
+        self.assertTrue(os.path.exists(mat_path))
+        self.assertTrue(os.path.exists(task_path))
+
+        # Öğrenci silemez (403)
+        self.client.force_authenticate(self.b1_student)
+        self.assertEqual(self.client.delete(f'/api/education/instructor/materials/{self.mat_a1.id}/').status_code, 403)
+        self.assertEqual(self.client.delete(f'/api/education/instructor/tasks/{task.id}/').status_code, 403)
+
+        # Başka eğitmen silemez (403)
+        self.client.force_authenticate(self.instructor_de)
+        self.assertEqual(self.client.delete(f'/api/education/instructor/materials/{self.mat_a1.id}/').status_code, 403)
+        self.assertEqual(self.client.delete(f'/api/education/instructor/tasks/{task.id}/').status_code, 403)
+
+        # Arşiv öğelerinde raw_id ve kind alanları döner
+        self.client.force_authenticate(self.instructor_en)
+        archive_resp = self.client.get('/api/education/instructor/archive/')
+        self.assertEqual(archive_resp.status_code, 200)
+        mat_entry = next(item for item in archive_resp.data if item['id'] == f'mat_{self.mat_a1.id}')
+        self.assertEqual(mat_entry['raw_id'], self.mat_a1.id)
+        self.assertEqual(mat_entry['kind'], 'material')
+
+        # Kendi materyalini ve görevini silebilir (204) ve fiziksel dosyalar commit sonrası silinir
+        with self.captureOnCommitCallbacks(execute=True):
+            del_mat = self.client.delete(f'/api/education/instructor/materials/{self.mat_a1.id}/')
+            del_task = self.client.delete(f'/api/education/instructor/tasks/{task.id}/')
+        self.assertEqual(del_mat.status_code, 204)
+        self.assertEqual(del_task.status_code, 204)
+        self.assertFalse(CourseMaterial.objects.filter(id=self.mat_a1.id).exists())
+        self.assertFalse(InstructorTask.objects.filter(id=task.id).exists())
+        self.assertFalse(os.path.exists(mat_path))
+        self.assertFalse(os.path.exists(task_path))
+
+    def test_wav_all_class_material_resolves_audio_type_and_level_access(self):
+        c2_student = CustomUser.objects.create_user(
+            username='p0-edu-wav-c2',
+            password='Password123!',
+            user_type='STUDENT',
+        )
+        c2_student.student_profile.language = 'İngilizce'
+        c2_student.student_profile.level = 'C2'
+        c2_student.student_profile.confirmed_level = 'C2'
+        c2_student.student_profile.save(update_fields=['language', 'level', 'confirmed_level'])
+
+        self.client.force_authenticate(self.instructor_en)
+        wav_bytes = b'RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00'
+        upload_resp = self.client.post(
+            '/api/education/instructor/upload/',
+            {
+                'title': 'B1 Listening Sample WAV',
+                'type': 'Dinleme Materyalleri',
+                'target': 'all_class',
+                'level': 'B1',
+                'file': SimpleUploadedFile('sample.wav', wav_bytes, content_type='audio/wav'),
+            },
+            format='multipart',
+        )
+        self.assertEqual(upload_resp.status_code, status.HTTP_200_OK)
+        mat_id = upload_resp.data['id']
+
+        # B1 and C2 students see and download it (200) with material_type='audio'
+        for allowed_student in (self.b1_student, c2_student):
+            self.client.force_authenticate(allowed_student)
+            list_resp = self.client.get('/api/education/materials/')
+            self.assertEqual(list_resp.status_code, status.HTTP_200_OK)
+            audio_items = list_resp.data.get('Dinleme Materyalleri', [])
+            matched = [item for item in audio_items if item['id'] == mat_id]
+            self.assertEqual(len(matched), 1)
+            self.assertEqual(matched[0]['material_type'], 'audio')
+            self.assertEqual(matched[0]['level'], 'B1')
+            dl_resp = self.client.get(f'/api/education/materials/{mat_id}/download/')
+            self.assertEqual(dl_resp.status_code, status.HTTP_200_OK)
+
+        # Unconfirmed student cannot see or download it (403)
+        self.client.force_authenticate(self.unconfirmed_student)
+        self.assertEqual(self.client.get(f'/api/education/materials/{mat_id}/download/').status_code, status.HTTP_403_FORBIDDEN)
+
+
+

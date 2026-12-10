@@ -22,9 +22,12 @@ from ..services import (
     ExamServiceError,
     admin_or_instructor_assign_exam,
     exam_create,
+    exam_delete,
     exam_toggle_publish_status,
+    exam_update,
     question_create,
     question_delete,
+    question_update,
 )
 
 
@@ -42,6 +45,8 @@ class AdminQuestionPoolView(APIView):
                 level=request.query_params.get('level'),
                 is_reading=request.query_params.get('is_reading'),
                 question_type=request.query_params.get('question_type'),
+                language=request.query_params.get('language'),
+                search=request.query_params.get('search'),
             )
         except ExamServiceError as exc:
             return Response(exc.to_response_data(), status=exc.status_code)
@@ -85,19 +90,23 @@ class AdminQuestionDetailView(APIView):
         except ExamServiceError as exc:
             return Response(exc.to_response_data(), status=exc.status_code)
 
-        return Response(serialize_student_question(question, request), status=status.HTTP_200_OK)
+        return Response(serialize_admin_question(question, request, include_level_id=True), status=status.HTTP_200_OK)
 
     def put(self, request, question_id):
         try:
-            admin_question_get(
+            question = question_update(
+                actor=request.user,
                 question_id=question_id,
-                user=request.user,
-                error_message='Yetkisiz islem. Sadece kendi dilinize ait sorulari guncelleyebilirsiniz.',
+                data=request.data,
+                files=request.FILES,
             )
         except ExamServiceError as exc:
             return Response(exc.to_response_data(), status=exc.status_code)
 
-        return Response({'message': 'Soru guncellendi (mock)'}, status=status.HTTP_200_OK)
+        return Response(serialize_admin_question(question, request, include_level_id=True), status=status.HTTP_200_OK)
+
+    def patch(self, request, question_id):
+        return self.put(request, question_id)
 
     def delete(self, request, question_id):
         try:
@@ -113,7 +122,11 @@ class AdminExamListView(APIView):
 
     def get(self, request):
         try:
-            queryset = admin_exam_list_queryset(user=request.user)
+            queryset = admin_exam_list_queryset(
+                user=request.user,
+                language=request.query_params.get('language'),
+                search=request.query_params.get('search'),
+            )
         except ExamServiceError as exc:
             return Response(exc.to_response_data(), status=exc.status_code)
 
@@ -186,6 +199,29 @@ class AdminExamDetailView(APIView):
                 for q in questions
             ],
         }, status=status.HTTP_200_OK)
+
+    def patch(self, request, exam_id):
+        try:
+            exam = exam_update(actor=request.user, exam_id=exam_id, data=request.data)
+        except ExamServiceError as exc:
+            return Response(exc.to_response_data(), status=exc.status_code)
+
+        return Response(
+            {
+                'status': 'success',
+                'message': 'Sınav bilgileri güncellendi.',
+                'exam': AdminExamListSerializer(exam).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    def delete(self, request, exam_id):
+        try:
+            exam_delete(actor=request.user, exam_id=exam_id)
+        except ExamServiceError as exc:
+            return Response(exc.to_response_data(), status=exc.status_code)
+
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class AdminAssignExamView(APIView):

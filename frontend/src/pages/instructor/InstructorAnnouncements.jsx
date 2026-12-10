@@ -1,12 +1,14 @@
 import { useState, useEffect } from 'react';
 import InstructorSidebar from './InstructorSidebar';
-import { Megaphone, Clock, PlusCircle, CheckCircle } from 'lucide-react';
-import { api } from '../../services/AdminExamApi';
+import Toast from '../../components/common/Toast';
+import { Megaphone, Clock, PlusCircle, Trash2 } from 'lucide-react';
+import { api } from '../../services/api';
 
 const InstructorAnnouncements = () => {
   const [announcements, setAnnouncements] = useState([]);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
+  const [deletingId, setDeletingId] = useState(null);
   const [statusMessage, setStatusMessage] = useState({ text: '', type: '' });
 
   const fetchAnnouncements = async () => {
@@ -44,6 +46,26 @@ const InstructorAnnouncements = () => {
     }
   };
 
+  const handleDeleteAnnouncement = async (ann) => {
+    const confirmed = window.confirm(`"${ann.title}" duyurusunu silmek istediğinize emin misiniz?`);
+    if (!confirmed) return;
+
+    setDeletingId(ann.id);
+    try {
+      await api.delete(`communications/instructor/announcements/${ann.id}/`);
+      setStatusMessage({ text: 'Duyuru başarıyla silindi.', type: 'success' });
+      fetchAnnouncements();
+      setTimeout(() => setStatusMessage({ text: '', type: '' }), 4000);
+    } catch (err) {
+      setStatusMessage({
+        text: err.response?.data?.error || 'Duyuru silinirken bir hata oluştu.',
+        type: 'error',
+      });
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   return (
     <div className="flex min-h-[85vh] bg-slate-50 w-full relative z-10">
       <InstructorSidebar />
@@ -58,12 +80,12 @@ const InstructorAnnouncements = () => {
             <p className="text-slate-500 mt-2 text-sm">Öğrencilerinize anında iletmek istediğiniz bildirimleri buradan ekleyebilir ve geçmiş duyurularınızı görüntüleyebilirsiniz.</p>
           </div>
 
-          {statusMessage.text && (
-            <div className={`p-4 rounded-xl flex items-center gap-3 font-bold border ${statusMessage.type === 'success' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
-              <CheckCircle className="w-5 h-5" />
-              {statusMessage.text}
-            </div>
-          )}
+          <Toast
+            message={statusMessage.text}
+            type={statusMessage.type || 'success'}
+            variant="inline"
+            onClose={() => setStatusMessage({ text: '', type: '' })}
+          />
 
           {/* Duyuru Ekleme Formu */}
           <div className="bg-white rounded-3xl shadow-sm border border-slate-200 p-8">
@@ -122,11 +144,31 @@ const InstructorAnnouncements = () => {
                   <div className="absolute top-0 left-0 w-1.5 h-full bg-indigo-500"></div>
 
                   <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-                    <h3 className="text-xl font-bold text-slate-800">{ann.title}</h3>
-                    <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-400 bg-slate-50 px-3 py-1.5 rounded-lg border border-slate-100">
-                      <Clock className="w-4 h-4" />
-                      {ann.created_at}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-xl font-bold text-slate-800">{ann.title}</h3>
+                      {ann.is_system_wide && (
+                        <span className="px-2.5 py-1 bg-blue-50 text-blue-700 border border-blue-200 text-xs font-bold rounded-md">
+                          Sistem Duyurusu
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-400 bg-slate-50 px-3 py-1.5 rounded-lg border border-slate-100">
+                        <Clock className="w-4 h-4" />
+                        {ann.created_at}
+                      </span>
+                      {!ann.is_system_wide && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAnnouncement(ann)}
+                          disabled={deletingId === ann.id}
+                          title="Duyuruyu Sil"
+                          className="p-2 text-rose-500 hover:bg-rose-50 rounded-lg transition-colors disabled:opacity-40"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <p className="text-slate-600 text-sm leading-relaxed whitespace-pre-wrap">

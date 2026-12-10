@@ -1,8 +1,11 @@
 from collections import defaultdict
 
 from django.db.models import Count, Q
+from django.urls import reverse
 
-from exams.selectors import exam_sessions_completed_today_count, student_has_exam_result
+from exams.level_rules import get_student_level_status
+from exams.selectors import exam_sessions_completed_today_count
+from tomer_core.datetime_utils import format_tr_date, format_tr_datetime
 
 from .language_utils import (
     canonicalize_language,
@@ -59,6 +62,9 @@ def authenticated_user_profile_data_get(*, user, request=None):
         'soyad': user.last_name,
         'email': user.email or '',
         'user_type': effective_role,
+        'is_active': bool(user.is_active),
+        'is_first_login': bool(user.is_first_login),
+        'must_change_password': bool(user.must_change_password),
         'is_superuser': bool(user.is_superuser),
         'is_staff': bool(user.is_staff),
     }
@@ -69,13 +75,16 @@ def authenticated_user_profile_data_get(*, user, request=None):
         'first_name': user.first_name,
         'last_name': user.last_name,
         'user_type': effective_role,
+        'is_active': bool(user.is_active),
+        'is_first_login': bool(user.is_first_login),
+        'must_change_password': bool(user.must_change_password),
         'is_superuser': bool(user.is_superuser),
         'is_staff': bool(user.is_staff),
         'user': user_data,
         'adSoyad': f'{user.first_name} {user.last_name}'.strip() or user.username,
         'tcNo': user.username,
         'email': user.email or '',
-        'kayitTarihi': user.date_joined.strftime('%d.%m.%Y') if user.date_joined else '-',
+        'kayitTarihi': format_tr_date(user.date_joined),
         'basvuruTipi': 'Kurs / Sınav',
         'tahminiSeviye': 'A1',
         'father_name': '',
@@ -88,6 +97,8 @@ def authenticated_user_profile_data_get(*, user, request=None):
         'identity_no': '',
         'identity_document_url': None,
         'discount_document_url': None,
+        'identity_document_download_url': None,
+        'discount_document_download_url': None,
         'is_profile_complete': False,
     }
 
@@ -104,9 +115,13 @@ def authenticated_user_profile_data_get(*, user, request=None):
     elif effective_role == 'STUDENT':
         profile = StudentProfile.objects.filter(user=user).first()
         if profile:
-            data['language'] = profile.language or ''
-            data['tahminiSeviye'] = profile.level or 'A1'
-            data['kesinSeviye'] = profile.level if student_has_exam_result(user=user) else None
+            level_status = get_student_level_status(profile)
+            data['language'] = get_language_display(profile.language) if profile.language else ''
+            data['canonical_language'] = canonicalize_language(profile.language) if profile.language else ''
+            data['tahminiSeviye'] = level_status['estimated_level'] or 'A1'
+            data['kesinSeviye'] = level_status['confirmed_level']
+            data['estimated_level'] = level_status['estimated_level']
+            data['confirmed_level'] = level_status['confirmed_level']
             data['basvuruTipi'] = (
                 profile.get_application_type_display() if profile.application_type else 'Kurs / Sınav'
             )
@@ -120,17 +135,21 @@ def authenticated_user_profile_data_get(*, user, request=None):
             data['identity_no'] = profile.identity_no or ''
             data['email'] = profile.email_address or user.email or ''
             if profile.identity_document and profile.identity_document.name:
-                data['identity_document_url'] = (
-                    request.build_absolute_uri(profile.identity_document.url)
-                    if request is not None
-                    else profile.identity_document.url
+                dl_url = reverse(
+                    'student-document-download',
+                    kwargs={'student_id': user.id, 'doc_type': 'identity'},
                 )
+                protected_url = request.build_absolute_uri(dl_url) if request is not None else dl_url
+                data['identity_document_url'] = protected_url
+                data['identity_document_download_url'] = protected_url
             if profile.discount_document and profile.discount_document.name:
-                data['discount_document_url'] = (
-                    request.build_absolute_uri(profile.discount_document.url)
-                    if request is not None
-                    else profile.discount_document.url
+                dl_url = reverse(
+                    'student-document-download',
+                    kwargs={'student_id': user.id, 'doc_type': 'discount'},
                 )
+                protected_url = request.build_absolute_uri(dl_url) if request is not None else dl_url
+                data['discount_document_url'] = protected_url
+                data['discount_document_download_url'] = protected_url
             required = [profile.father_name, profile.mother_name, profile.place_of_birth]
             data['is_profile_complete'] = all(f and f not in ['-', '', 'Belirtilmedi'] for f in required)
 
@@ -216,7 +235,7 @@ def admin_dashboard_stats_get():
             'user_id': student.id,
             'tc': student.username,
             'ad_soyad': full_name,
-            'basvuru_tarihi': student.date_joined.strftime('%d.%m.%Y %H:%M') if student.date_joined else '-',
+            'basvuru_tarihi': format_tr_datetime(student.date_joined),
             'durum': APPROVAL_STATUS_LABELS.get(status_code, status_code),
             'durum_code': status_code,
             'dil': get_language_display(profile.language) if profile and profile.language else 'Belirtilmedi',
@@ -347,6 +366,19 @@ def student_profile_get(*, user, lock_row=False):
     if lock_row:
         queryset = queryset.select_for_update()
     return queryset.first()
+
+
+def student_profile_queryset_for_user(*, user):
+    """Öğrenci profili sorgusunu diğer modüllerin annotate edebilmesi için salt-okunur döndürür."""
+    return StudentProfile.objects.filter(user=user)
+
+
+def username_exists(*, username):
+    """Verilen kullanıcı adının (TC/pasaport no) sistemde kayıtlı olup olmadığını kontrol eder."""
+    cleaned = str(username or '').strip()
+    if not cleaned:
+        return False
+    return CustomUser.objects.filter(username=cleaned).exists()
 
 
 def student_profile_by_identity_no(*, identity_no):

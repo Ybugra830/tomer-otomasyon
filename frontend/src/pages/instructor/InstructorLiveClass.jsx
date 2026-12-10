@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import InstructorSidebar from './InstructorSidebar';
 import { Video, Share2, StopCircle, CheckCircle } from 'lucide-react';
-import { api } from '../../services/AdminExamApi';
+import { api } from '../../services/api';
 
 const InstructorLiveClass = () => {
     const [meetLink, setMeetLink] = useState('');

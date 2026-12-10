@@ -4,8 +4,16 @@ from django.urls import reverse
 from rest_framework import serializers
 
 from accounts.language_utils import canonicalize_language, get_language_display
+from tomer_core.datetime_utils import format_tr_date, format_tr_date_verbose
 
 from .selectors import get_task_file_kind
+
+
+def _resolve_material_icon_type(mat):
+    file_kind = get_task_file_kind(mat.file.name) if mat.file and mat.file.name else None
+    if file_kind in ('pdf', 'audio', 'video'):
+        return file_kind
+    return mat.category.icon_type if mat.category else 'pdf'
 
 
 def serialize_grouped_course_materials(*, categories, materials, request):
@@ -14,17 +22,23 @@ def serialize_grouped_course_materials(*, categories, materials, request):
         cat_name = mat.category.name if mat.category else 'Genel'
         if cat_name not in grouped:
             grouped[cat_name] = []
-        icon_type = mat.category.icon_type if mat.category else 'pdf'
+        icon_type = _resolve_material_icon_type(mat)
+        download_url = (
+            request.build_absolute_uri(reverse('course-material-download', kwargs={'material_id': mat.id}))
+            if mat.file and request
+            else (reverse('course-material-download', kwargs={'material_id': mat.id}) if mat.file else None)
+        )
         grouped[cat_name].append({
             'id': mat.id,
             'title': mat.title,
-            'file_url': request.build_absolute_uri(mat.file.url) if mat.file else None,
+            'file_url': download_url,
+            'download_url': download_url,
             'file_size': mat.file_size,
             'material_type': icon_type,
             'icon_type': icon_type,
             'language': mat.language,
             'level': mat.level,
-            'created_at': mat.created_at.strftime('%d.%m.%Y'),
+            'created_at': format_tr_date(mat.created_at),
         })
     return grouped
 
@@ -32,14 +46,23 @@ def serialize_grouped_course_materials(*, categories, materials, request):
 def serialize_instructor_archive(*, materials, tasks, request):
     archive = []
     for mat in materials:
+        download_url = (
+            request.build_absolute_uri(reverse('course-material-download', kwargs={'material_id': mat.id}))
+            if mat.file and request
+            else (reverse('course-material-download', kwargs={'material_id': mat.id}) if mat.file else None)
+        )
         archive.append({
             'id': f'mat_{mat.id}',
+            'raw_id': mat.id,
+            'kind': 'material',
             'title': mat.title,
-            'type': mat.category.icon_type if mat.category else 'pdf',
+            'type': _resolve_material_icon_type(mat),
             'target': 'Tüm Sınıf',
             'target_language': get_language_display(mat.language),
-            'file_url': request.build_absolute_uri(mat.file.url) if mat.file else None,
-            'date': mat.created_at.strftime('%d %B %Y'),
+            'level': mat.level,
+            'file_url': download_url,
+            'download_url': download_url,
+            'date': format_tr_date_verbose(mat.created_at),
             'timestamp': mat.created_at.timestamp(),
         })
 
@@ -53,14 +76,23 @@ def serialize_instructor_archive(*, materials, tasks, request):
         if student_lang_display:
             student_full += f' - {student_lang_display}'
 
+        download_url = (
+            request.build_absolute_uri(reverse('instructor-task-download', kwargs={'task_id': task.id}))
+            if task.file and request
+            else (reverse('instructor-task-download', kwargs={'task_id': task.id}) if task.file else None)
+        )
         archive.append({
             'id': f'task_{task.id}',
+            'raw_id': task.id,
+            'kind': 'task',
             'title': task.title or task.task_type,
             'type': task.task_type,
             'target': student_full,
             'target_language': student_lang_display,
-            'file_url': request.build_absolute_uri(task.file.url) if task.file else None,
-            'date': task.created_at.strftime('%d %B %Y'),
+            'is_completed': task.is_completed,
+            'file_url': download_url,
+            'download_url': download_url,
+            'date': format_tr_date_verbose(task.created_at),
             'timestamp': task.created_at.timestamp(),
         })
 
@@ -89,6 +121,7 @@ class StudentTaskSerializer(serializers.Serializer):
     task_type = serializers.SerializerMethodField()
     message = serializers.SerializerMethodField()
     file_url = serializers.SerializerMethodField()
+    download_url = serializers.SerializerMethodField()
     file_name = serializers.SerializerMethodField()
     file_kind = serializers.SerializerMethodField()
     is_completed = serializers.BooleanField(read_only=True)
@@ -118,10 +151,14 @@ class StudentTaskSerializer(serializers.Serializer):
         return obj.message or ''
 
     def get_file_url(self, obj):
+        return self.get_download_url(obj)
+
+    def get_download_url(self, obj):
         if not obj.file:
             return None
         request = self.context.get('request')
-        return request.build_absolute_uri(obj.file.url) if request else obj.file.url
+        url = reverse('instructor-task-download', kwargs={'task_id': obj.id})
+        return request.build_absolute_uri(url) if request else url
 
     def get_file_name(self, obj):
         return Path(obj.file.name).name if obj.file else None
@@ -131,7 +168,7 @@ class StudentTaskSerializer(serializers.Serializer):
         return get_task_file_kind(file_name)
 
     def get_created_at(self, obj):
-        return obj.created_at.strftime('%d %B %Y')
+        return format_tr_date_verbose(obj.created_at)
 
 
 class StudentCertificateSerializer(serializers.Serializer):

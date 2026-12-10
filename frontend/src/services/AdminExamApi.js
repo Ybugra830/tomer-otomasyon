@@ -1,11 +1,9 @@
 import { api } from './api';
 
-export { api };
-
 // --- Admin Exam Endpoints ---
 
-export const getAdminExams = async () => {
-  const response = await api.get('exams/admin/list/');
+export const getAdminExams = async (params = {}) => {
+  const response = await api.get('exams/admin/list/', { params });
   return response.data;
 };
 
@@ -14,19 +12,48 @@ export const createAdminExam = async (examData) => {
   return response.data;
 };
 
-export const getAdminQuestions = async (level = '', isReading = '', questionType = '') => {
+export const updateAdminExam = async (examId, payload) => {
+  const response = await api.patch(`exams/admin/detail/${examId}/`, payload);
+  return response.data;
+};
+
+export const deleteAdminExam = async (examId) => {
+  const response = await api.delete(`exams/admin/detail/${examId}/`);
+  return response.data;
+};
+
+export const getAdminQuestions = async (
+  level = '',
+  isReading = '',
+  questionType = '',
+  language = '',
+  search = '',
+) => {
   const params = new URLSearchParams();
   if (level) params.append('level', level);
   if (isReading) params.append('is_reading', isReading);
   if (questionType) params.append('question_type', questionType);
+  if (language) params.append('language', language);
+  if (search) params.append('search', search);
 
-  const response = await api.get('exams/admin/questions/?' + params.toString());
+  const query = params.toString();
+  const response = await api.get(`exams/admin/questions/${query ? `?${query}` : ''}`);
   return response.data;
 };
 
 export const createAdminQuestion = async (formData) => {
   // FormData boundary'sini merkezi api interceptor'ı Axios'a bırakır.
   const response = await api.post('exams/admin/questions/', formData);
+  return response.data;
+};
+
+export const updateAdminQuestion = async (questionId, formData) => {
+  const response = await api.patch(`exams/admin/questions/${questionId}/`, formData);
+  return response.data;
+};
+
+export const deleteAdminQuestion = async (questionId) => {
+  const response = await api.delete(`exams/admin/questions/${questionId}/`);
   return response.data;
 };
 
@@ -55,8 +82,12 @@ export const toggleExamStatus = async (examId) => {
 export default {
   getAdminExams,
   createAdminExam,
+  updateAdminExam,
+  deleteAdminExam,
   getAdminQuestions,
   createAdminQuestion,
+  updateAdminQuestion,
+  deleteAdminQuestion,
   getExamDetail,
   assignExam,
   getMyPendingExams,

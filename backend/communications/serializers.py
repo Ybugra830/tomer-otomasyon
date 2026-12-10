@@ -1,5 +1,7 @@
 from rest_framework import serializers
 
+from tomer_core.datetime_utils import format_tr_datetime, format_tr_datetime_verbose
+
 from .models import Announcement
 
 
@@ -71,7 +73,7 @@ class AdminAnnouncementSerializer(serializers.ModelSerializer):
         return full_name or obj.instructor.username
 
     def get_created_at_formatted(self, obj):
-        return obj.created_at.strftime('%d.%m.%Y %H:%M') if obj.created_at else '-'
+        return format_tr_datetime(obj.created_at)
 
 
 class InstructorAnnouncementCreateSerializer(serializers.Serializer):
@@ -99,7 +101,7 @@ class InstructorAnnouncementSerializer(serializers.ModelSerializer):
         fields = ['id', 'title', 'content', 'is_system_wide', 'priority', 'target_role', 'created_at']
 
     def get_created_at(self, obj):
-        return obj.created_at.strftime('%d %B %Y - %H:%M') if obj.created_at else '-'
+        return format_tr_datetime_verbose(obj.created_at)
 
 
 class StudentAnnouncementSerializer(serializers.ModelSerializer):
@@ -132,4 +134,4 @@ class StudentAnnouncementSerializer(serializers.ModelSerializer):
         return obj.target_student_id is not None
 
     def get_created_at(self, obj):
-        return obj.created_at.strftime('%d %B %Y - %H:%M') if obj.created_at else '-'
+        return format_tr_datetime_verbose(obj.created_at)

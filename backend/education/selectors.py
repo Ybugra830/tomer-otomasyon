@@ -5,13 +5,16 @@ from accounts.language_utils import (
     get_instructor_language,
     get_student_language,
 )
+from accounts.permissions import _is_admin
 from accounts.selectors import (
     instructor_ids_for_language,
-    student_profile_get,
+    student_profile_queryset_for_user,
     student_profiles_for_language,
 )
+from exams.level_rules import annotate_level_confirmation, get_student_level_status
 
 from .models import (
+    CEFR_LEVEL_CHOICES,
     CourseMaterial,
     InstructorTask,
     LiveClass,
@@ -19,6 +22,9 @@ from .models import (
     StudentCertificate,
     StudentNote,
 )
+
+
+CEFR_LEVEL_ORDER = [value for value, _label in CEFR_LEVEL_CHOICES]
 
 
 TASK_FILE_KINDS = {
@@ -43,30 +49,117 @@ def get_task_file_kind(file_name):
     return TASK_FILE_KINDS.get(Path(file_name or '').suffix.lower())
 
 
+def _student_profile_with_confirmation_get(*, student):
+    return annotate_level_confirmation(
+        student_profile_queryset_for_user(user=student)
+    ).first()
+
+
+def eligible_material_levels(confirmed_level):
+    normalized = str(confirmed_level or '').strip().upper()
+    if normalized not in CEFR_LEVEL_ORDER:
+        return []
+    return CEFR_LEVEL_ORDER[:CEFR_LEVEL_ORDER.index(normalized) + 1]
+
+
+def student_can_access_material(*, student, material):
+    profile = _student_profile_with_confirmation_get(student=student)
+    if profile is None:
+        return False
+    student_lang = canonicalize_language(profile.language)
+    confirmed_level = get_student_level_status(profile)['confirmed_level']
+    allowed_levels = eligible_material_levels(confirmed_level)
+    if not student_lang or not allowed_levels:
+        return False
+    return (
+        canonicalize_language(material.language) == student_lang
+        and str(material.level or '').strip().upper() in allowed_levels
+    )
+
+
 def course_materials_for_student(*, student):
     """
-    Öğrencinin diline ait ders materyallerini kategori bilgisiyle tek geçişte döndürür.
+    Öğrencinin diline ve kesinleşmiş kur seviyesine (ve alt kurlarına) ait ders materyallerini döndürür.
     Profil yoksa (None, None, None, None) döner.
     """
-    profile = student_profile_get(user=student)
+    profile = _student_profile_with_confirmation_get(student=student)
     if profile is None:
         return None, None, None, None
 
     student_lang = canonicalize_language(profile.language)
-    categories = list(MaterialCategory.objects.all())
-    if student_lang:
-        materials = list(
-            CourseMaterial.objects.filter(language__icontains=student_lang)
-            .select_related('category')
-        )
-    else:
-        materials = []
+    confirmed_level = get_student_level_status(profile)['confirmed_level']
+    allowed_levels = eligible_material_levels(confirmed_level)
+    if not student_lang or not allowed_levels:
+        return profile, student_lang, [], []
 
+    categories = list(MaterialCategory.objects.all())
+    materials = list(
+        CourseMaterial.objects.filter(language=student_lang, level__in=allowed_levels)
+        .select_related('category')
+        .order_by('-created_at', '-id')
+    )
     return profile, student_lang, categories, materials
 
 
+def course_material_for_download_get(*, user, material_id):
+    from .services import EducationNotFoundError, EducationPermissionError
+
+    material = CourseMaterial.objects.filter(id=material_id).first()
+    if material is None:
+        raise EducationNotFoundError('Materyal bulunamadı.')
+
+    if _is_admin(user):
+        return material
+    if getattr(user, 'user_type', None) == 'INSTRUCTOR':
+        inst_lang = get_instructor_language(user)
+        if not inst_lang or canonicalize_language(material.language) != inst_lang:
+            raise EducationPermissionError('Bu materyale erişim yetkiniz yok.')
+        return material
+    if getattr(user, 'user_type', None) == 'STUDENT':
+        if not student_can_access_material(student=user, material=material):
+            raise EducationPermissionError('Bu materyale erişim yetkiniz yok.')
+        return material
+    raise EducationPermissionError('Bu materyale erişim yetkiniz yok.')
+
+
+def instructor_task_for_download_get(*, user, task_id):
+    from .services import EducationNotFoundError, EducationPermissionError
+
+    task = (
+        InstructorTask.objects.select_related('student', 'student__student_profile')
+        .filter(id=task_id)
+        .first()
+    )
+    if task is None:
+        raise EducationNotFoundError('Görev bulunamadı.')
+
+    if _is_admin(user):
+        return task
+    if getattr(user, 'user_type', None) == 'INSTRUCTOR':
+        if task.instructor_id == user.id:
+            return task
+        inst_lang = get_instructor_language(user)
+        student_lang = get_student_language(task.student)
+        if not inst_lang or inst_lang != student_lang:
+            raise EducationPermissionError('Bu görev dosyasına erişim yetkiniz yok.')
+        return task
+    if getattr(user, 'user_type', None) == 'STUDENT':
+        if task.student_id != user.id:
+            raise EducationPermissionError('Bu görev dosyasına erişim yetkiniz yok.')
+        return task
+    raise EducationPermissionError('Bu görev dosyasına erişim yetkiniz yok.')
+
+
 def student_note_get(*, student, material_id):
-    return StudentNote.objects.filter(student=student, material_id=material_id).first()
+    from .services import EducationNotFoundError, EducationPermissionError, _parse_positive_int
+
+    parsed_id = _parse_positive_int(material_id, 'material_id')
+    material = CourseMaterial.objects.filter(id=parsed_id).first()
+    if material is None:
+        raise EducationNotFoundError('Materyal bulunamadı.')
+    if not student_can_access_material(student=student, material=material):
+        raise EducationPermissionError('Bu materyale erişim yetkiniz yok.')
+    return StudentNote.objects.filter(student=student, material=material).first()
 
 
 def instructor_archive_querysets(*, instructor):

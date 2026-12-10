@@ -1,20 +1,24 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { api } from '../../services/AdminExamApi';
-import { Users, FileText, MessageSquare, Send } from 'lucide-react';
+import { api } from '../../services/api';
+import { useAuth } from '../../context/AuthContext';
+import { Users, FileText, Send } from 'lucide-react';
 import InstructorSidebar from './InstructorSidebar';
 
 const InstructorDashboard = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
 
   const [statsData, setStatsData] = useState({
     active_students: 0,
     pending_assignments: 0,
-    unread_messages: 0,
   });
   const [students, setStudents] = useState([]);
   const [instructorBranch, setInstructorBranch] = useState('');
-  const instructorName = localStorage.getItem('instructorName') || 'Eğitmen';
+  const authUser = user?.user || user;
+  const instructorName =
+    `${authUser?.first_name || authUser?.ad || ''} ${authUser?.last_name || authUser?.soyad || ''}`.trim() ||
+    'Eğitmen';
 
   useEffect(() => {
     const fetchData = async () => {
@@ -44,12 +48,6 @@ const InstructorDashboard = () => {
       value: statsData.pending_assignments,
       icon: <FileText className="w-8 h-8 text-amber-600" />,
       bg: "bg-amber-100"
-    },
-    {
-      title: "Cevaplanmamış Mesajlar",
-      value: statsData.unread_messages,
-      icon: <MessageSquare className="w-8 h-8 text-rose-600" />,
-      bg: "bg-rose-100"
     }
   ];
 
@@ -70,7 +68,7 @@ const InstructorDashboard = () => {
           </div>
 
           {/* İstatistik Kartları */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {stats.map((stat, idx) => (
               <div key={idx} className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 flex items-center gap-6 hover:shadow-md transition-all">
                 <div className={`p-4 rounded-xl ${stat.bg}`}>
@@ -130,9 +128,9 @@ const InstructorDashboard = () => {
                         </span>
                       </td>
                       <td className="px-6 py-4 text-right">
-                        <button onClick={() => navigate('/egitmen-materyal', { state: { preSelectedStudent: `${student.ad} ${student.soyad}` } })} className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-bold transition-all shadow-sm hover:shadow">
+                        <button onClick={() => navigate('/egitmen-ogrenciler')} className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-bold transition-all shadow-sm hover:shadow">
                           <Send className="w-4 h-4" />
-                          Materyal Ata
+                          Görev Ata
                         </button>
                       </td>
                     </tr>

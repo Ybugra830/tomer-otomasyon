@@ -1,6 +1,8 @@
 import logging
+import os
 
 from django.db import connection, transaction
+from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
@@ -10,7 +12,6 @@ from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
 from accounts.language_utils import (
-    filter_profiles_by_language,
     get_instructor_language,
     get_language_display,
 )
@@ -20,10 +21,23 @@ from accounts.selectors import (
     admin_student_detail_get,
     admin_student_list_queryset,
     resolve_student_approval_status,
+    student_profiles_for_language,
+    username_exists,
 )
-from accounts.serializers import AdminStudentListSerializer, AdminStudentReviewSerializer
-from accounts.services import AccountServiceError, student_application_review
+from accounts.serializers import (
+    ALLOWED_IDENTITY_DOCUMENT_EXTENSIONS,
+    MAX_IDENTITY_DOCUMENT_SIZE,
+    AdminStudentListSerializer,
+    AdminStudentReviewSerializer,
+)
+from accounts.services import AccountServiceError, student_application_review, student_register
+from accounts.validators import (
+    validate_password_policy,
+    validate_phone_number,
+    validate_tc_identity_no,
+)
 from exams.level_rules import annotate_level_confirmation, get_student_level_status
+from exams.selectors import pending_text_answers_count_for_profiles
 from tomer_core.pagination import AdminStandardPagination
 from .models import (
     Aday,
@@ -119,73 +133,103 @@ def getSinavTurleri(request):
 @throttle_classes([ApplicationRateThrottle])
 @transaction.atomic
 def process_application(request):
+    def _validate_doc(file_obj, label):
+        if file_obj is None:
+            return None
+        ext = os.path.splitext(getattr(file_obj, 'name', '') or '')[1].lower()
+        if ext not in ALLOWED_IDENTITY_DOCUMENT_EXTENSIONS:
+            return f'Yalnızca PDF, JPG, JPEG ve PNG uzantılı {label} yüklenebilir.'
+        if getattr(file_obj, 'size', 0) > MAX_IDENTITY_DOCUMENT_SIZE:
+            return f'{label} boyutu en fazla 5 MB olabilir.'
+        return None
+
+    def _parse_date(date_str):
+        if not date_str or str(date_str).lower() in ['undefined', 'null']:
+            return None
+        return date_str
+
+    def _resolve_fk(model_cls, raw_id, field_label):
+        if raw_id in (None, '', 'null', 'undefined'):
+            return None
+        raw_str = str(raw_id).strip()
+        if not raw_str.isdigit():
+            raise ValueError(f'Geçersiz {field_label} seçimi.')
+        obj = model_cls.objects.filter(id=int(raw_str)).first()
+        if obj is None:
+            raise ValueError(f'Belirtilen {field_label} bulunamadı.')
+        return obj
+
     try:
         data = request.data
         files = request.FILES
 
-        # Adım A: TC / Pasaport üzerinden Aday tablosunda get_or_create mantığı
-        tc_pasaport_no = data.get('tc_pasaport_no', '')
-        if not tc_pasaport_no:
-            return Response({"error": "tc_pasaport_no zorunludur!"}, status=status.HTTP_400_BAD_REQUEST)
+        tc_pasaport_no = str(data.get('tc_pasaport_no') or '').strip()
+        first_name = str(data.get('ad') or '').strip()
+        last_name = str(data.get('soyad') or '').strip()
+        password = str(data.get('password') or '').strip()
+        basvuru_tipi = str(data.get('basvuru_tipi') or '').strip()
+        egitim_sekli = str(data.get('egitim_sekli') or '').strip()
 
-        def parse_date(date_str):
-            if not date_str or date_str.lower() in ['undefined', 'null']:
-                return None
-            return date_str
-
-        aday, created = Aday.objects.get_or_create(
-            tc_pasaport_no=tc_pasaport_no,
-            defaults={
-                'kimlik_tipi': data.get('kimlik_tipi', ''),
-                'ad': data.get('ad', ''),
-                'soyad': data.get('soyad', ''),
-                'telefon1': data.get('telefon1', ''),
-                'telefon2': data.get('telefon2', ''),
-                'eposta': data.get('eposta', ''),
-                'baba_adi': data.get('baba_adi', ''),
-                'anne_adi': data.get('anne_adi', ''),
-                'dogum_yeri': data.get('dogum_yeri', ''),
-                'dogum_tarihi': parse_date(data.get('dogum_tarihi')),
-            },
-        )
-
-        if not created:
-            aday.kimlik_tipi = data.get('kimlik_tipi', aday.kimlik_tipi)
-            aday.ad = data.get('ad', aday.ad)
-            aday.soyad = data.get('soyad', aday.soyad)
-            aday.telefon1 = data.get('telefon1', aday.telefon1)
-            aday.telefon2 = data.get('telefon2', aday.telefon2)
-            aday.eposta = data.get('eposta', aday.eposta)
-            aday.baba_adi = data.get('baba_adi', aday.baba_adi)
-            aday.anne_adi = data.get('anne_adi', aday.anne_adi)
-            aday.dogum_yeri = data.get('dogum_yeri', aday.dogum_yeri)
-
-            dt = parse_date(data.get('dogum_tarihi'))
-            if dt:
-                aday.dogum_tarihi = dt
-            aday.save()
-
-        # Uyruk güncellemesi
-        uyruk_id = data.get('uyruk')
-        if uyruk_id and uyruk_id.isdigit():
-            try:
-                aday.uyruk = Uyruk.objects.get(id=int(uyruk_id))
-                aday.save()
-            except Uyruk.DoesNotExist:
-                pass
-
-        # Adım B: basvuru_tipi ve egitim_sekli ayrıştırma
-        basvuru_tipi = data.get('basvuru_tipi', '')
-        egitim_sekli = data.get('egitim_sekli', '')
-
+        if not tc_pasaport_no or not first_name or not last_name:
+            return Response(
+                {'error': 'tc_pasaport_no, ad ve soyad alanları zorunludur.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            tc_pasaport_no = validate_tc_identity_no(tc_pasaport_no)
+            validate_password_policy(password)
+            validate_phone_number(data.get('telefon1', ''), required=False)
+            validate_phone_number(data.get('telefon2', ''), required=False)
+        except ValueError as exc:
+            return Response(
+                {'error': str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if not basvuru_tipi or not egitim_sekli:
             return Response(
-                {"error": "basvuru_tipi ve egitim_sekli zorunludur!"},
+                {'error': 'basvuru_tipi ve egitim_sekli zorunludur!'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        sube_id = data.get('sube')
-        dil_id = data.get('dil')
+        if (
+            Aday.objects.filter(tc_pasaport_no=tc_pasaport_no).exists()
+            or username_exists(username=tc_pasaport_no)
+        ):
+            return Response(
+                {'error': 'Bu kimlik numarası ile daha önce başvuru oluşturulmuş.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        kimlik_file = files.get('kimlik_dosyasi')
+        indirim_file = files.get('indirim_belgesi')
+        for file_obj, label in ((kimlik_file, 'kimlik belgesi'), (indirim_file, 'indirim belgesi')):
+            err_msg = _validate_doc(file_obj, label)
+            if err_msg:
+                return Response({'error': err_msg}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            uyruk_obj = _resolve_fk(Uyruk, data.get('uyruk'), 'uyruk')
+            sube_obj = _resolve_fk(Sube, data.get('sube'), 'şube')
+            dil_obj = _resolve_fk(Dil, data.get('dil'), 'dil')
+            seviye_obj = _resolve_fk(Seviye, data.get('seviye'), 'seviye')
+            indirim_obj = _resolve_fk(IndirimTuru, data.get('indirim'), 'indirim türü')
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        aday = Aday.objects.create(
+            tc_pasaport_no=tc_pasaport_no,
+            kimlik_tipi=data.get('kimlik_tipi', ''),
+            ad=first_name,
+            soyad=last_name,
+            telefon1=data.get('telefon1', ''),
+            telefon2=data.get('telefon2', ''),
+            eposta=data.get('eposta', ''),
+            baba_adi=data.get('baba_adi', ''),
+            anne_adi=data.get('anne_adi', ''),
+            dogum_yeri=data.get('dogum_yeri', ''),
+            dogum_tarihi=_parse_date(data.get('dogum_tarihi')),
+            uyruk=uyruk_obj,
+        )
 
         onay_bilgiler_dogru = str(data.get('onay_bilgiler_dogru', '')).lower() == 'true'
         onay_sorumluluk = str(data.get('onay_sorumluluk', '')).lower() == 'true'
@@ -194,9 +238,9 @@ def process_application(request):
 
         base_basvuru_data = {
             'aday': aday,
-            'sube': Sube.objects.get(id=int(sube_id)) if sube_id and sube_id.isdigit() else None,
-            'dil': Dil.objects.get(id=int(dil_id)) if dil_id and dil_id.isdigit() else None,
-            'kimlik_dosyasi': files.get('kimlik_dosyasi'),
+            'sube': sube_obj,
+            'dil': dil_obj,
+            'kimlik_dosyasi': kimlik_file,
             'kayit_bilgi_notu': data.get('kayit_bilgi_notu', ''),
             'onay_bilgiler_dogru': onay_bilgiler_dogru,
             'onay_sorumluluk': onay_sorumluluk,
@@ -205,83 +249,76 @@ def process_application(request):
         }
 
         if basvuru_tipi == 'Kurs Ön Kayıt' and egitim_sekli == 'Yüz Yüze':
-            seviye_id = data.get('seviye')
-            indirim_id = data.get('indirim')
             basvuru = KursYuzYuze.objects.create(
                 **base_basvuru_data,
-                seviye=Seviye.objects.get(id=int(seviye_id)) if seviye_id and seviye_id.isdigit() else None,
-                indirim=IndirimTuru.objects.get(id=int(indirim_id)) if indirim_id and indirim_id.isdigit() else None,
+                seviye=seviye_obj,
+                indirim=indirim_obj,
                 indirim_kodu=data.get('indirim_kodu', ''),
-                indirim_belgesi=files.get('indirim_belgesi'),
+                indirim_belgesi=indirim_file,
             )
-
         elif basvuru_tipi == 'Kurs Ön Kayıt' and egitim_sekli == 'Çevrim İçi':
-            seviye_id = data.get('seviye')
-            indirim_id = data.get('indirim')
             basvuru = KursCevrimIci.objects.create(
                 **base_basvuru_data,
-                seviye=Seviye.objects.get(id=int(seviye_id)) if seviye_id and seviye_id.isdigit() else None,
-                indirim=IndirimTuru.objects.get(id=int(indirim_id)) if indirim_id and indirim_id.isdigit() else None,
+                seviye=seviye_obj,
+                indirim=indirim_obj,
                 indirim_kodu=data.get('indirim_kodu', ''),
-                indirim_belgesi=files.get('indirim_belgesi'),
+                indirim_belgesi=indirim_file,
                 vize_turu=data.get('vize_turu', ''),
                 kayit_turu=data.get('kayit_turu', ''),
-                vize_baslangic=parse_date(data.get('vize_baslangic')),
-                vize_bitis=parse_date(data.get('vize_bitis')),
+                vize_baslangic=_parse_date(data.get('vize_baslangic')),
+                vize_bitis=_parse_date(data.get('vize_bitis')),
                 turkiye_adresi=data.get('turkiye_adresi', ''),
                 ulke_adresi=data.get('ulke_adresi', ''),
                 ulke_telefonu=data.get('ulke_telefonu', ''),
             )
-
         elif basvuru_tipi == 'Sınav Ön Kayıt' and egitim_sekli == 'Yüz Yüze':
             basvuru = SinavYuzYuze.objects.create(
                 **base_basvuru_data,
                 sinav_turu=data.get('sinav_turu', ''),
             )
-
         elif basvuru_tipi == 'Sınav Ön Kayıt' and egitim_sekli == 'Çevrim İçi':
             basvuru = SinavCevrimIci.objects.create(
                 **base_basvuru_data,
                 sinav_turu=data.get('sinav_turu', ''),
                 vize_turu=data.get('vize_turu', ''),
-                vize_baslangic=parse_date(data.get('vize_baslangic')),
-                vize_bitis=parse_date(data.get('vize_bitis')),
+                vize_baslangic=_parse_date(data.get('vize_baslangic')),
+                vize_bitis=_parse_date(data.get('vize_bitis')),
                 turkiye_adresi=data.get('turkiye_adresi', ''),
                 ulke_adresi=data.get('ulke_adresi', ''),
                 ulke_telefonu=data.get('ulke_telefonu', ''),
             )
-
         else:
             return Response(
-                {"error": "Geçersiz başvuru tipi veya eğitim şekli."},
+                {'error': 'Geçersiz başvuru tipi veya eğitim şekli.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Adım D: Eşzamanlı CustomUser oluşturma (accounts altyapısı için)
-        try:
-            from accounts.models import CustomUser
-            if not CustomUser.objects.filter(username=tc_pasaport_no).exists():
-                user = CustomUser(
-                    username=tc_pasaport_no,
-                    last_name=data.get('soyad', ''),
-                    first_name=data.get('ad', ''),
-                    user_type='STUDENT',
-                    is_active=False,  # Süper admin onaylayana kadar pasif kalacak
-                )
-                user.set_password(data.get('password'))
-                user.save()
-        except Exception:
-            logger.exception('Başvuru sırasında CustomUser oluşturulamadı.')
+        if kimlik_file is not None and hasattr(kimlik_file, 'seek'):
+            kimlik_file.seek(0)
+
+        _user, _profile = student_register(
+            identity_no=tc_pasaport_no,
+            first_name=first_name,
+            last_name=last_name,
+            password=password,
+            email=data.get('eposta', ''),
+            phone=data.get('telefon1', ''),
+            language=dil_obj.ad if dil_obj else 'Türkçe',
+            level=seviye_obj.ad if seviye_obj else 'A1',
+            identity_document=kimlik_file,
+        )
 
         return Response(
-            {"message": "Başvuru başarıyla alındı", "basvuru_id": basvuru.id},
+            {'message': 'Başvuru başarıyla alındı', 'basvuru_id': basvuru.id},
             status=status.HTTP_201_CREATED,
         )
 
+    except AccountServiceError as exc:
+        return Response({'error': str(exc)}, status=exc.status_code)
     except Exception:
         logger.exception('Başvuru işlenirken beklenmeyen bir hata oluştu.')
         return Response(
-            {"error": "Başvuru işlenirken bir hata oluştu."},
+            {'error': 'Başvuru işlenirken bir hata oluştu.'},
             status=status.HTTP_400_BAD_REQUEST,
         )
 
@@ -346,14 +383,23 @@ def get_application_detail(request, tc_no):
         'uyruk': profile.nationality if profile and profile.nationality else '-',
     }
 
-    def build_file_url(file_field):
-        if file_field and hasattr(file_field, 'name') and file_field.name:
-            return request.build_absolute_uri(file_field.url)
-        return None
-
     basvurular = []
     if profile:
         status_code = resolve_student_approval_status(user, profile)
+        identity_dl_url = (
+            request.build_absolute_uri(
+                reverse('student-document-download', kwargs={'student_id': user.id, 'doc_type': 'identity'})
+            )
+            if profile.identity_document and profile.identity_document.name
+            else None
+        )
+        discount_dl_url = (
+            request.build_absolute_uri(
+                reverse('student-document-download', kwargs={'student_id': user.id, 'doc_type': 'discount'})
+            )
+            if profile.discount_document and profile.discount_document.name
+            else None
+        )
         basvurular.append({
             'basvuru_id': profile.id,
             'basvuru_turu': profile.get_application_type_display() if profile.application_type else 'Kurs / Sınav',
@@ -362,8 +408,10 @@ def get_application_detail(request, tc_no):
             'sube': profile.branch or '-',
             'dil': profile.language or '-',
             'seviye': profile.level or '-',
-            'kimlik_dosyasi_url': build_file_url(profile.identity_document),
-            'indirim_belgesi_url': build_file_url(profile.discount_document),
+            'kimlik_dosyasi_url': identity_dl_url,
+            'indirim_belgesi_url': discount_dl_url,
+            'kimlik_dosyasi_download_url': identity_dl_url,
+            'indirim_belgesi_download_url': discount_dl_url,
             'kayit_bilgi_notu': profile.additional_notes or '',
         })
 
@@ -384,10 +432,19 @@ def review_student_application(request, user_id):
             identifier=user_id,
             action=serializer.validated_data['action'],
         )
+        if user is None:
+            return Response({
+                "message": message,
+                "durum": "SILINDI",
+                "deleted": True,
+                "is_active": False,
+            }, status=status.HTTP_200_OK)
+
         profile = getattr(user, 'student_profile', None)
         return Response({
             "message": message,
             "durum": resolve_student_approval_status(user, profile),
+            "deleted": False,
             "is_active": user.is_active,
         }, status=status.HTTP_200_OK)
     except AccountServiceError as exc:
@@ -404,30 +461,19 @@ class InstructorDashboardSummaryView(APIView):
     permission_classes = [IsInstructorRole]
 
     def get(self, request, *args, **kwargs):
-        from accounts.models import StudentProfile
         instructor_lang = get_instructor_language(request.user)
-        my_students_qs = filter_profiles_by_language(
-            StudentProfile.objects.all(),
-            instructor_lang,
+        my_students_qs = student_profiles_for_language(
+            canonical_language=instructor_lang,
         )
 
         active_students_count = my_students_qs.filter(user__is_active=True).count()
-
-        from exams.models import StudentAnswer
-        pending_assignments_count = StudentAnswer.objects.filter(
-            student__student_profile__in=my_students_qs,
-            score__isnull=True,
-            text_answer__isnull=False,
-        ).exclude(
-            text_answer=''
-        ).count()
-
-        unread_messages_count = 0
+        pending_assignments_count = pending_text_answers_count_for_profiles(
+            student_profiles=my_students_qs,
+        )
 
         stats = {
             'active_students': active_students_count,
             'pending_assignments': pending_assignments_count,
-            'unread_messages': unread_messages_count,
         }
 
         student_list = []
@@ -441,6 +487,8 @@ class InstructorDashboardSummaryView(APIView):
                 'soyad': u.last_name,
                 'language': st_profile.language,
                 'level': st_profile.level,
+                'tahmini_seviye': level_status['estimated_level'],
+                'estimated_level': level_status['estimated_level'],
                 'kesinlesmis_seviye': level_status['confirmed_level'],
                 'is_active': u.is_active,
                 'durum': 'Aktif' if u.is_active else 'Beklemede',

@@ -121,7 +121,7 @@ const AdminDashboard = () => {
     <div className="w-full flex flex-col md:flex-row min-h-[85vh] rounded-2xl overflow-hidden shadow-2xl border border-slate-200">
       <AdminSidebar />
 
-      <main className="flex-grow bg-slate-50 p-6 md:p-10 overflow-auto">
+      <main className="flex-grow min-w-0 bg-slate-50 p-6 md:p-10 overflow-auto">
         <div className="max-w-6xl mx-auto space-y-8">
           <div>
             <h1 className="text-3xl font-black text-slate-800 tracking-tight">Genel Bakış</h1>

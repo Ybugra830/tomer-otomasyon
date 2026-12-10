@@ -5,10 +5,14 @@ from .adaptive import (
 )
 from .admin_pool import (
     exam_create,
+    exam_delete,
     exam_toggle_publish_status,
+    exam_update,
     question_create,
     question_delete,
+    question_update,
 )
+from .cleanup import purge_user_exam_records
 from .exceptions import ExamNotFoundError, ExamPermissionError, ExamServiceError
 from .grading import (
     admin_or_instructor_assign_exam,
@@ -33,7 +37,11 @@ __all__ = [
     'instructor_save_level_evaluation',
     'instructor_grade_writing',
     'question_create',
+    'question_update',
     'question_delete',
     'exam_create',
+    'exam_update',
+    'exam_delete',
     'exam_toggle_publish_status',
+    'purge_user_exam_records',
 ]

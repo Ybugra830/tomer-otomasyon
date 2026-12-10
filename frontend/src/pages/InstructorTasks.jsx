@@ -5,11 +5,14 @@ import {
 } from 'lucide-react';
 import StudentSidebar from '../components/StudentSidebar';
 import { api } from '../services/api';
+import { downloadAuthenticatedFile } from '../utils/fileDownload';
+import AuthenticatedAudioPlayer from '../components/AuthenticatedAudioPlayer';
 
 const getTheme = (task) => {
-    const type = `${task.file_kind || ''} ${task.task_type || ''}`.toLowerCase();
+    const fileKind = String(task.file_kind || '').toLowerCase();
+    const taskType = String(task.task_type || '').toLowerCase();
 
-    if (type.includes('audio') || type.includes('ses') || type.includes('dinleme')) {
+    if (fileKind === 'audio') {
         return {
             icon: <Headphones className="h-5 w-5 text-purple-600" />,
             actionIcon: <PlayCircle className="h-4 w-4" />,
@@ -19,7 +22,7 @@ const getTheme = (task) => {
             button: 'bg-purple-600 hover:bg-purple-700',
         };
     }
-    if (type.includes('video')) {
+    if (fileKind === 'video') {
         return {
             icon: <Video className="h-5 w-5 text-blue-600" />,
             actionIcon: <PlayCircle className="h-4 w-4" />,
@@ -29,13 +32,14 @@ const getTheme = (task) => {
             button: 'bg-blue-600 hover:bg-blue-700',
         };
     }
+    const isAudioCategory = taskType.includes('dinleme') || taskType.includes('ses');
     return {
-        icon: <FileText className="h-5 w-5 text-amber-600" />,
+        icon: isAudioCategory ? <Headphones className="h-5 w-5 text-purple-600" /> : <FileText className="h-5 w-5 text-amber-600" />,
         actionIcon: <Download className="h-4 w-4" />,
-        actionText: task.file_kind === 'pdf' || task.file_kind === 'image' ? 'Dosyayı Görüntüle' : 'Dosyayı İndir',
-        card: 'border-amber-200 bg-amber-50',
-        badge: 'bg-amber-100 text-amber-700',
-        button: 'bg-amber-600 hover:bg-amber-700',
+        actionText: fileKind === 'pdf' || fileKind === 'image' ? 'Dosyayı Görüntüle / İndir' : 'Dosyayı İndir',
+        card: isAudioCategory ? 'border-purple-200 bg-purple-50' : 'border-amber-200 bg-amber-50',
+        badge: isAudioCategory ? 'bg-purple-100 text-purple-700' : 'bg-amber-100 text-amber-700',
+        button: isAudioCategory ? 'bg-purple-600 hover:bg-purple-700' : 'bg-amber-600 hover:bg-amber-700',
     };
 };
 
@@ -44,6 +48,7 @@ const InstructorTasks = () => {
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState('');
     const [updatingTaskId, setUpdatingTaskId] = useState(null);
+    const [downloadingTaskId, setDownloadingTaskId] = useState(null);
 
     const fetchTasks = useCallback(async (signal) => {
         setIsLoading(true);
@@ -134,12 +139,28 @@ const InstructorTasks = () => {
                                         </div>
 
                                         <div className="flex w-full shrink-0 flex-col items-stretch gap-3 border-slate-100 md:w-auto md:border-l md:pl-6">
-                                            {task.file_url ? (
+                                            {(task.download_url || task.file_url) ? (
                                                 <>
-                                                    {task.file_kind === 'audio' && <audio controls preload="none" className="h-10 w-full max-w-64" src={task.file_url}>Tarayıcınız ses oynatmayı desteklemiyor.</audio>}
-                                                    <a href={task.file_url} target="_blank" rel="noopener noreferrer" download={task.file_name || undefined} className={`flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold text-white shadow-sm transition ${theme.button}`}>
-                                                        {theme.actionIcon}{theme.actionText}
-                                                    </a>
+                                                    {task.file_kind === 'audio' && (task.download_url || task.file_url) && <AuthenticatedAudioPlayer preload="none" className="h-10 w-full max-w-64" src={task.download_url || task.file_url} />}
+                                                    <button
+                                                        type="button"
+                                                        disabled={downloadingTaskId === task.id}
+                                                        onClick={async () => {
+                                                            setDownloadingTaskId(task.id);
+                                                            setError('');
+                                                            try {
+                                                                await downloadAuthenticatedFile(task.download_url || task.file_url, task.file_name || task.title);
+                                                            } catch (downloadErr) {
+                                                                setError(downloadErr.response?.data?.error || 'Dosya indirilemedi. Lütfen tekrar deneyin.');
+                                                            } finally {
+                                                                setDownloadingTaskId(null);
+                                                            }
+                                                        }}
+                                                        className={`flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold text-white shadow-sm transition disabled:opacity-60 ${theme.button}`}
+                                                    >
+                                                        {downloadingTaskId === task.id ? <Loader2 className="h-4 w-4 animate-spin" /> : theme.actionIcon}
+                                                        {downloadingTaskId === task.id ? 'İndiriliyor...' : theme.actionText}
+                                                    </button>
                                                 </>
                                             ) : <span className="px-3 text-sm font-medium italic text-slate-400">Dosya yok</span>}
                                             <button type="button" onClick={() => completeTask(task.id)} disabled={updatingTaskId === task.id} className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-60">

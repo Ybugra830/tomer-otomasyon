@@ -1,7 +1,8 @@
 /* eslint-disable react/prop-types */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Award, CheckCircle2, Loader2, X } from 'lucide-react';
-import { api } from '../../services/AdminExamApi';
+import { api } from '../../services/api';
+import { useExperimentLogger } from '../../hooks/useExperimentLogger';
 
 const LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
 
@@ -12,8 +13,9 @@ const getNextLevel = (currentLevel) => {
 };
 
 const EvaluationModal = ({ isOpen, onClose, student, evaluation, onSuccess }) => {
+  const { startTask, finishTask } = useExperimentLogger({ taskCode: 'G6' });
   const [speakingScore, setSpeakingScore] = useState('');
-  const [isPassed, setIsPassed] = useState(true);
+  const [isPassed, setIsPassed] = useState(null);
   const [assignedNewLevel, setAssignedNewLevel] = useState('A1');
   const [instructorNotes, setInstructorNotes] = useState('');
   const [error, setError] = useState('');
@@ -22,17 +24,24 @@ const EvaluationModal = ({ isOpen, onClose, student, evaluation, onSuccess }) =>
 
   const currentLevel = evaluation?.evaluated_level || student?.level || 'A1';
   const scores = useMemo(() => evaluation?.scores || {}, [evaluation?.scores]);
+  const failedModules = useMemo(() => {
+    const sources = evaluation?.sources || {};
+    return Object.entries(sources)
+      .filter(([, meta]) => meta && meta.is_passed === false)
+      .map(([mod]) => mod.toUpperCase());
+  }, [evaluation?.sources]);
 
   useEffect(() => {
     if (!isOpen) return;
+    startTask({ taskCode: 'G6' });
     setSpeakingScore(scores.speaking_score ?? '');
-    setIsPassed(true);
-    setAssignedNewLevel(getNextLevel(currentLevel));
+    setIsPassed(null);
+    setAssignedNewLevel(currentLevel);
     setInstructorNotes('');
     setError('');
     setIsSubmitting(false);
     isSubmittingRef.current = false;
-  }, [isOpen, currentLevel, scores.speaking_score]);
+  }, [isOpen, currentLevel, scores.speaking_score, startTask]);
 
   const averageScore = useMemo(() => {
     const values = [
@@ -51,12 +60,18 @@ const EvaluationModal = ({ isOpen, onClose, student, evaluation, onSuccess }) =>
 
   const handleDecisionChange = (nextDecision) => {
     setIsPassed(nextDecision);
+    setError('');
     setAssignedNewLevel(nextDecision ? getNextLevel(currentLevel) : currentLevel);
   };
 
   const handleSubmit = async (event) => {
     event.preventDefault();
     if (isSubmittingRef.current) return;
+
+    if (isPassed !== true && isPassed !== false) {
+      setError('Lütfen nihai karar (Geçti veya Kaldı) seçiniz.');
+      return;
+    }
 
     if (speakingScore !== '') {
       const numericSpeakingScore = Number(speakingScore);
@@ -81,8 +96,28 @@ const EvaluationModal = ({ isOpen, onClose, student, evaluation, onSuccess }) =>
         assigned_new_level: assignedNewLevel,
         instructor_notes: instructorNotes.trim(),
       });
+      await finishTask({
+        taskCode: 'G6',
+        actionType: 'LEVEL_EVALUATION_UI',
+        targetType: 'StudentLevelEvaluation',
+        targetId: response.data?.evaluation?.id || student.id,
+        isSuccess: true,
+        metadata: {
+          student_id: student.id,
+          assigned_new_level: assignedNewLevel,
+          is_passed: isPassed,
+        },
+      });
       await onSuccess(response.data);
     } catch (requestError) {
+      await finishTask({
+        taskCode: 'G6',
+        actionType: 'LEVEL_EVALUATION_UI',
+        targetType: 'StudentLevelEvaluation',
+        targetId: student.id,
+        isSuccess: false,
+        errorType: 'LEVEL_EVALUATION_ERROR',
+      });
       setError(
         requestError.response?.data?.error ||
         'Karne kaydedilirken beklenmeyen bir hata oluştu.'
@@ -140,11 +175,37 @@ const EvaluationModal = ({ isOpen, onClose, student, evaluation, onSuccess }) =>
           </div>
 
           <div className="mt-6">
-            <span className="mb-2 block text-sm font-bold text-slate-700">Nihai Karar</span>
+            <span className="mb-2 block text-sm font-bold text-slate-700">Nihai Karar *</span>
+            {failedModules.length > 0 && (
+              <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-bold text-amber-800">
+                Dikkat: Öğrencinin baraj altında kalan modülleri var ({failedModules.join(', ')}).
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3 rounded-2xl bg-slate-100 p-1.5">
-              <button type="button" onClick={() => handleDecisionChange(true)} className={`rounded-xl px-4 py-3 text-sm font-black transition ${isPassed ? 'bg-emerald-600 text-white shadow' : 'text-slate-500 hover:bg-white'}`}>Geçti</button>
-              <button type="button" onClick={() => handleDecisionChange(false)} className={`rounded-xl px-4 py-3 text-sm font-black transition ${!isPassed ? 'bg-rose-600 text-white shadow' : 'text-slate-500 hover:bg-white'}`}>Kaldı</button>
+              <button
+                type="button"
+                onClick={() => handleDecisionChange(true)}
+                className={`rounded-xl px-4 py-3 text-sm font-black transition ${
+                  isPassed === true ? 'bg-emerald-600 text-white shadow' : 'text-slate-600 hover:bg-white'
+                }`}
+              >
+                Geçti
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDecisionChange(false)}
+                className={`rounded-xl px-4 py-3 text-sm font-black transition ${
+                  isPassed === false ? 'bg-rose-600 text-white shadow' : 'text-slate-600 hover:bg-white'
+                }`}
+              >
+                Kaldı
+              </button>
             </div>
+            {isPassed === null && (
+              <p className="mt-1.5 text-xs font-semibold text-amber-700">
+                Kaydetmek için önce Geçti veya Kaldı kararını seçiniz.
+              </p>
+            )}
           </div>
 
           <div className="mt-5">
@@ -163,7 +224,7 @@ const EvaluationModal = ({ isOpen, onClose, student, evaluation, onSuccess }) =>
 
           <div className="mt-6 flex justify-end gap-3 border-t border-slate-100 pt-5">
             <button type="button" onClick={onClose} disabled={isSubmitting} className="rounded-xl border border-slate-300 px-5 py-3 text-sm font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50">İptal</button>
-            <button type="submit" disabled={isSubmitting} className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-6 py-3 text-sm font-black text-white shadow-lg shadow-indigo-200 transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60">
+            <button type="submit" disabled={isSubmitting || isPassed === null} className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-6 py-3 text-sm font-black text-white shadow-lg shadow-indigo-200 transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60">
               {isSubmitting ? <Loader2 className="h-5 w-5 animate-spin" /> : <CheckCircle2 className="h-5 w-5" />}
               {isSubmitting ? 'Kaydediliyor...' : 'Karneyi Onayla ve Seviyeyi Güncelle'}
             </button>

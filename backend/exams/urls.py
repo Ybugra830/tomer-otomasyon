@@ -10,10 +10,12 @@ from .views import (
     AdminAssignExamView,
     StudentPendingExamsView,
     StudentAssignedExamsView,
+    StudentAssignmentReviewView,
     StudentOwnEvaluationListView,
     InstructorAssignExamsView,
     InstructorLevelUpStudentView,
     GetStaticExamQuestionsView,
+    QuestionAudioStreamView,
     SubmitStaticExamView,
     ToggleExamStatusView,
     InstructorPendingSubmissionsView,
@@ -28,9 +30,11 @@ urlpatterns = [
     path('my-assignments/', StudentPendingExamsView.as_view(), name='my-assignments'),
     path('student/available-exams/', StudentAssignedExamsView.as_view(), name='student-assigned-exams'),
     path('student/evaluations/', StudentOwnEvaluationListView.as_view(), name='student-own-evaluations'),
+    path('student/assignment-review/<int:assignment_id>/', StudentAssignmentReviewView.as_view(), name='student-assignment-review'),
 
     # Statik Sinav Motoru (Exam Player)
     path('student/get-exam-questions/<int:exam_id>/', GetStaticExamQuestionsView.as_view(), name='get-exam-questions'),
+    path('questions/<int:question_id>/audio/', QuestionAudioStreamView.as_view(), name='question-audio-stream'),
     path('submit-static-exam/<int:exam_id>/', SubmitStaticExamView.as_view(), name='submit-static-exam'),
     path('submit-static-exam/<int:exam_id>/<int:assignment_id>/', SubmitStaticExamView.as_view(), name='submit-static-exam-with-assign'),
     

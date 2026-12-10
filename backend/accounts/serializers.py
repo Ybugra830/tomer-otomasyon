@@ -1,32 +1,57 @@
 import os
 
+from django.urls import reverse
 from rest_framework import serializers
 
-from accounts.language_utils import get_language_display
+from accounts.language_utils import canonicalize_language, get_language_display
 from accounts.models import CustomUser, InstructorProfile, StudentProfile
 from accounts.selectors import APPROVAL_STATUS_LABELS, resolve_student_approval_status
+from accounts.validators import (
+    validate_password_policy,
+    validate_phone_number,
+    validate_tc_identity_no,
+)
+from tomer_core.datetime_utils import format_tr_datetime
 
 
 ALLOWED_IDENTITY_DOCUMENT_EXTENSIONS = {'.pdf', '.jpg', '.jpeg', '.png'}
 MAX_IDENTITY_DOCUMENT_SIZE = 5 * 1024 * 1024  # 5 MB
+SUPPORTED_STUDENT_LANGUAGES = {'turkce', 'ingilizce', 'almanca'}
+VALID_CEFR_LEVELS = {key for key, _label in StudentProfile.LEVEL_CHOICES}
+
+
+class LogoutSerializer(serializers.Serializer):
+    refresh = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        trim_whitespace=True,
+        error_messages={
+            'required': 'Çıkış işlemi için refresh token zorunludur.',
+            'blank': 'Çıkış işlemi için refresh token boş olamaz.',
+        },
+    )
 
 
 class StudentRegisterSerializer(serializers.Serializer):
     identityNo = serializers.CharField(max_length=150)
     firstName = serializers.CharField(max_length=150)
     lastName = serializers.CharField(max_length=150)
-    password = serializers.CharField(write_only=True, min_length=6, max_length=128)
+    password = serializers.CharField(write_only=True, max_length=128, trim_whitespace=False)
     email = serializers.EmailField(required=False, allow_blank=True, default='')
     phone = serializers.CharField(max_length=30, required=False, allow_blank=True, default='')
-    language = serializers.CharField(max_length=50, required=False, allow_blank=True, default='Türkçe')
+    language = serializers.CharField(max_length=50, required=False, allow_blank=True, default='turkce')
     level = serializers.CharField(max_length=10, required=False, allow_blank=True, default='A1')
     identify_document = serializers.FileField(required=False, allow_null=True)
+    started_at = serializers.DateTimeField(required=False, allow_null=True)
+    participant_code = serializers.CharField(max_length=64, required=False, allow_blank=True, default='')
+    condition = serializers.ChoiceField(choices=['A', 'B'], required=False, default='B')
+    task_set = serializers.CharField(max_length=32, required=False, allow_blank=True, default='')
 
     def validate_identityNo(self, value):
-        cleaned = str(value or '').strip()
-        if not cleaned:
-            raise serializers.ValidationError('TC/Pasaport No alanı zorunludur.')
-        return cleaned
+        try:
+            return validate_tc_identity_no(value)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
 
     def validate_firstName(self, value):
         cleaned = str(value or '').strip()
@@ -41,24 +66,36 @@ class StudentRegisterSerializer(serializers.Serializer):
         return cleaned
 
     def validate_password(self, value):
-        cleaned = str(value or '').strip()
-        if not cleaned:
-            raise serializers.ValidationError('Şifre alanı zorunludur.')
-        return cleaned
+        try:
+            return validate_password_policy(value)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
 
     def validate_email(self, value):
         return str(value or '').strip()
 
     def validate_phone(self, value):
-        return str(value or '').strip()
+        try:
+            return validate_phone_number(value, required=False)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
 
     def validate_language(self, value):
         cleaned = str(value or '').strip()
-        return cleaned or 'Türkçe'
+        if not cleaned:
+            return 'turkce'
+        canonical = canonicalize_language(cleaned)
+        if canonical not in SUPPORTED_STUDENT_LANGUAGES:
+            raise serializers.ValidationError('Geçerli bir dil seçiniz (turkce, ingilizce, almanca).')
+        return canonical
 
     def validate_level(self, value):
-        cleaned = str(value or '').strip()
-        return cleaned or 'A1'
+        cleaned = str(value or '').strip().upper()
+        if not cleaned:
+            return 'A1'
+        if cleaned not in VALID_CEFR_LEVELS:
+            raise serializers.ValidationError('Geçerli bir seviye seçiniz (A1, A2, B1, B2, C1, C2).')
+        return cleaned
 
     def validate_identify_document(self, value):
         if value is None:
@@ -73,6 +110,86 @@ class StudentRegisterSerializer(serializers.Serializer):
                 'Kimlik belgesi boyutu en fazla 5 MB olabilir.'
             )
         return value
+
+
+def _validate_student_document_file(value, label='Belge'):
+    if value is None:
+        return None
+    ext = os.path.splitext(getattr(value, 'name', '') or '')[1].lower()
+    if ext not in ALLOWED_IDENTITY_DOCUMENT_EXTENSIONS:
+        raise serializers.ValidationError(
+            f'Yalnızca PDF, JPG, JPEG ve PNG uzantılı {label.lower()} yüklenebilir.'
+        )
+    if getattr(value, 'size', 0) > MAX_IDENTITY_DOCUMENT_SIZE:
+        raise serializers.ValidationError(
+            f'{label} boyutu en fazla 5 MB olabilir.'
+        )
+    return value
+
+
+class StudentProfileUpdateSerializer(serializers.Serializer):
+    father_name = serializers.CharField(max_length=50, required=False, allow_blank=True)
+    mother_name = serializers.CharField(max_length=50, required=False, allow_blank=True)
+    place_of_birth = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    date_of_birth = serializers.DateField(required=False, allow_null=True)
+    nationality = serializers.CharField(max_length=50, required=False, allow_blank=True)
+    phone = serializers.CharField(max_length=20, required=False, allow_blank=True)
+    phone_secondary = serializers.CharField(max_length=20, required=False, allow_blank=True)
+    email_address = serializers.EmailField(required=False, allow_blank=True)
+    identity_type = serializers.ChoiceField(
+        choices=[choice[0] for choice in StudentProfile.IDENTITY_TYPE_CHOICES],
+        required=False,
+        allow_blank=True,
+    )
+    identity_document = serializers.FileField(required=False, allow_null=True)
+    discount_document = serializers.FileField(required=False, allow_null=True)
+
+    def validate_date_of_birth(self, value):
+        if value in ('', 'null', 'undefined'):
+            return None
+        return value
+
+    def to_internal_value(self, data):
+        mutable = data.copy() if hasattr(data, 'copy') else dict(data)
+        if mutable.get('date_of_birth') in ('', 'null', 'undefined'):
+            mutable['date_of_birth'] = None
+        if mutable.get('identity_type') == '':
+            mutable.pop('identity_type', None)
+        return super().to_internal_value(mutable)
+
+    def validate_phone(self, value):
+        try:
+            return validate_phone_number(value, required=False)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
+
+    def validate_phone_secondary(self, value):
+        try:
+            return validate_phone_number(value, required=False)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
+
+    def validate_identity_document(self, value):
+        return _validate_student_document_file(value, label='Kimlik belgesi')
+
+    def validate_discount_document(self, value):
+        return _validate_student_document_file(value, label='İndirim belgesi')
+
+
+class ForcePasswordChangeSerializer(serializers.Serializer):
+    new_password = serializers.CharField(write_only=True, allow_blank=False, trim_whitespace=False)
+
+    def to_internal_value(self, data):
+        mutable = data.copy() if hasattr(data, 'copy') else dict(data or {})
+        if not mutable.get('new_password') and mutable.get('password'):
+            mutable['new_password'] = mutable['password']
+        return super().to_internal_value(mutable)
+
+    def validate_new_password(self, value):
+        try:
+            return validate_password_policy(value)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
 
 
 class StudentProfileSerializer(serializers.ModelSerializer):
@@ -143,15 +260,19 @@ class AdminStudentListSerializer(serializers.Serializer):
         return APPROVAL_STATUS_LABELS.get(code, code)
 
     def get_kayit_tarihi(self, obj):
-        return obj.date_joined.strftime('%d.%m.%Y %H:%M') if obj.date_joined else '-'
+        return format_tr_datetime(obj.date_joined)
 
     def get_kimlik_dosyasi_url(self, obj):
         profile = self._get_profile(obj)
         request = self.context.get('request')
         if profile and profile.identity_document and profile.identity_document.name:
+            dl_url = reverse(
+                'student-document-download',
+                kwargs={'student_id': obj.id, 'doc_type': 'identity'},
+            )
             if request is not None:
-                return request.build_absolute_uri(profile.identity_document.url)
-            return profile.identity_document.url
+                return request.build_absolute_uri(dl_url)
+            return dl_url
         return None
 
 

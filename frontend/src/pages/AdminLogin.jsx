@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useDispatch } from 'react-redux';
-import { login, logout } from '../store/slices/authSlice';
+import { useAuth } from '../context/AuthContext';
 import { api, clearAuthTokens, storeAuthTokens } from '../services/api';
 import { isAdminUser } from '../utils/authRole';
 
@@ -11,7 +10,7 @@ const AdminLogin = () => {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
-  const dispatch = useDispatch();
+  const { login, logout } = useAuth();
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -29,6 +28,7 @@ const AdminLogin = () => {
       );
 
       if (response.data.access) {
+        clearAuthTokens();
         storeAuthTokens(response.data.access, response.data.refresh);
         const profileResponse = await api.get('accounts/me/');
         const payload = {
@@ -37,18 +37,16 @@ const AdminLogin = () => {
         };
 
         if (!isAdminUser(payload)) {
-          clearAuthTokens();
-          dispatch(logout());
+          await logout();
           setError('Bu giriş ekranı yalnızca yönetici (ADMIN) hesapları içindir.');
           return;
         }
 
-        dispatch(login(payload));
+        login(payload);
         navigate('/admin-panel', { replace: true });
       }
     } catch (err) {
-      clearAuthTokens();
-      dispatch(logout());
+      await logout();
       setError(
         err.response?.data?.detail ||
           err.response?.data?.error ||

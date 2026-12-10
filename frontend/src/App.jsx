@@ -1,4 +1,4 @@
-import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import Header from './components/Header';
 import Footer from './components/Footer';
@@ -14,7 +14,6 @@ import ExamResults from './pages/ExamResults';
 import Certificates from './pages/Certificates';
 import LiveClasses from './pages/LiveClasses';
 import InstructorDashboard from './pages/instructor/InstructorDashboard';
-import InstructorMessages from './pages/instructor/InstructorMessages';
 import InstructorTasks from './pages/InstructorTasks';
 import AddInstructor from './pages/admin/AddInstructor';
 import StudentManagement from './pages/admin/StudentManagement';
@@ -27,7 +26,6 @@ import InstructorStudents from './pages/instructor/InstructorStudents';
 import InstructorEvaluation from './pages/instructor/InstructorEvaluation';
 import StudentAnnouncements from './pages/student/StudentAnnouncements';
 import ForcePasswordChange from './pages/ForcePasswordChange';
-import AdaptiveExam from './pages/AdaptiveExam';
 import ExamPlayer from './pages/student/ExamPlayer';
 
 // eslint-disable-next-line react/prop-types
@@ -53,7 +51,7 @@ const AppRoutes = () => {
       <div className="min-h-screen flex flex-col bg-slate-50 text-slate-800">
         <Header />
 
-        <main className="flex-grow flex items-center justify-center p-4 md:p-10 relative overflow-hidden">
+        <main className="flex-grow flex items-center justify-center p-4 md:p-10 relative overflow-x-clip">
           <Routes>
             {/* Kamuya Açık Rotalar */}
             <Route path="/" element={<RegistrationPage />} />
@@ -135,14 +133,6 @@ const AppRoutes = () => {
               element={
                 <ProtectedRoute allowedRoles={['INSTRUCTOR']}>
                   <InstructorEvaluation />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/egitmen-mesajlar"
-              element={
-                <ProtectedRoute allowedRoles={['INSTRUCTOR']}>
-                  <InstructorMessages />
                 </ProtectedRoute>
               }
             />
@@ -250,7 +240,7 @@ const AppRoutes = () => {
               path="/sinav/seviye-tespit"
               element={
                 <ProtectedRoute allowedRoles={['STUDENT']}>
-                  <AdaptiveExam />
+                  <Navigate to="/ogrenci-panel" replace />
                 </ProtectedRoute>
               }
             />

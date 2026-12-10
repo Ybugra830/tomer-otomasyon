@@ -46,9 +46,39 @@ export const storeAuthTokens = (accessToken, refreshToken) => {
   if (refreshToken) localStorage.setItem('refresh_token', refreshToken);
 };
 
+const SESSION_STORAGE_KEYS_TO_CLEAR = [
+  'studentName',
+  'instructorName',
+  'is_active',
+  'last_read_announcement_id',
+];
+export const EXAM_DRAFT_STORAGE_PREFIX = 'tomer_exam_draft_';
+
+export const clearExamDraftsFromSessionStorage = () => {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    const keysToRemove = [];
+    for (let i = 0; i < sessionStorage.length; i += 1) {
+      const key = sessionStorage.key(i);
+      if (key && key.startsWith(EXAM_DRAFT_STORAGE_PREFIX)) {
+        keysToRemove.push(key);
+      }
+    }
+    keysToRemove.forEach((key) => sessionStorage.removeItem(key));
+  } catch {
+    // Depolama kısıtlı ortamlarda sessizce devam edilir.
+  }
+};
+
 export const clearAuthTokens = () => {
-  ['access_token', 'refresh_token', ...LEGACY_ACCESS_KEYS, ...LEGACY_REFRESH_KEYS]
-    .forEach((key) => localStorage.removeItem(key));
+  [
+    'access_token',
+    'refresh_token',
+    ...LEGACY_ACCESS_KEYS,
+    ...LEGACY_REFRESH_KEYS,
+    ...SESSION_STORAGE_KEYS_TO_CLEAR,
+  ].forEach((key) => localStorage.removeItem(key));
+  clearExamDraftsFromSessionStorage();
 };
 
 export const getStoredAccessToken = () => localStorage.getItem('access_token') || '';

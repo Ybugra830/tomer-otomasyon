@@ -1,14 +1,26 @@
-import React from 'react';
+import { Link } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
 import logo from '../assets/logo.png';
 
 export default function Header() {
+    const { isAuthenticated } = useAuth();
+
     return (
         <header className="sticky top-0 z-50 bg-slate-900 backdrop-blur-md text-white border-b border-white/10 shadow-[0_4px_20px_rgb(0,0,0,0.1)]">
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col md:flex-row items-center justify-between transition-all">
-                <nav className="flex space-x-8 text-sm md:text-base font-medium mb-4 md:mb-0 opacity-80 hover:opacity-100 transition-opacity">
-                    <a href="#" className="hover:text-blue-400 transition-colors">Hakkımızda</a>
-                </nav>
-                <div className="flex flex-col items-center group cursor-pointer">
+            <div
+                className={`max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col md:flex-row items-center transition-all ${
+                    isAuthenticated ? 'justify-center' : 'justify-between gap-4'
+                }`}
+            >
+                {!isAuthenticated && (
+                    <nav className="flex items-center space-x-6 text-sm md:text-base font-medium opacity-85 hover:opacity-100 transition-opacity">
+                        <Link to="/register" className="hover:text-blue-400 transition-colors">
+                            Kayıt Formu
+                        </Link>
+                    </nav>
+                )}
+
+                <div className="flex flex-col items-center group">
                     <div className="flex items-center justify-center space-x-4">
                         <img
                             src={logo}
@@ -25,9 +37,14 @@ export default function Header() {
                         </div>
                     </div>
                 </div>
-                <nav className="flex space-x-8 text-sm md:text-base font-medium mt-4 md:mb-0 opacity-80 hover:opacity-100 transition-opacity">
-                    <a href="#" className="hover:text-blue-400 transition-colors">İletişim</a>
-                </nav>
+
+                {!isAuthenticated && (
+                    <nav className="flex items-center space-x-6 text-sm md:text-base font-medium opacity-85 hover:opacity-100 transition-opacity">
+                        <Link to="/login" className="hover:text-blue-400 transition-colors">
+                            Giriş
+                        </Link>
+                    </nav>
+                )}
             </div>
             <div className="h-0.5 w-full bg-gradient-to-r from-blue-700 via-blue-500 to-blue-700 opacity-80"></div>
         </header>

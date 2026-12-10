@@ -1,6 +1,22 @@
+import json
+
 from rest_framework import serializers
 
 from .models import ExperimentEventLog
+
+
+RESERVED_PARTICIPANT_CODES = {
+    'ADMIN',
+    'ADMINISTRATOR',
+    'ROOT',
+    'SUPERUSER',
+    'SYSTEM',
+    'STAFF',
+    'INSTRUCTOR',
+    'YONETICI',
+    'YÖNETİCİ',
+}
+RESERVED_PARTICIPANT_PREFIXES = ('ADMIN_', 'ADMIN-', 'SYSTEM_', 'SYSTEM-', 'ROOT_')
 
 
 class ExperimentEventCreateSerializer(serializers.Serializer):
@@ -27,6 +43,31 @@ class ExperimentEventCreateSerializer(serializers.Serializer):
     error_type = serializers.CharField(max_length=100, required=False, allow_blank=True, default='')
     is_technical_interruption = serializers.BooleanField(required=False, default=False)
     metadata = serializers.JSONField(required=False, default=dict)
+
+    def validate_participant_code(self, value):
+        cleaned = str(value or '').strip()
+        upper = cleaned.upper()
+        if upper in RESERVED_PARTICIPANT_CODES or upper.startswith(RESERVED_PARTICIPANT_PREFIXES):
+            raise serializers.ValidationError(
+                'Rezerve edilmiş sistem veya rol kodları participant_code olarak kullanılamaz.'
+            )
+        return cleaned
+
+    def validate_metadata(self, value):
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise serializers.ValidationError('metadata alanı bir JSON nesnesi olmalıdır.')
+        if len(json.dumps(value, ensure_ascii=False)) > 8192:
+            raise serializers.ValidationError('metadata boyutu 8192 karakteri aşamaz.')
+        return value
+
+    def validate(self, attrs):
+        started_at = attrs.get('started_at')
+        finished_at = attrs.get('finished_at')
+        if started_at and finished_at and started_at > finished_at:
+            raise serializers.ValidationError({'finished_at': 'Bitiş zamanı başlangıç zamanından önce olamaz.'})
+        return attrs
 
 
 class ExperimentEventLogSerializer(serializers.ModelSerializer):

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, Award, Download, FileBadge2, Loader2, RefreshCw } from 'lucide-react';
 import StudentSidebar from '../components/StudentSidebar';
 import { api } from '../services/api';
+import { downloadAuthenticatedFile } from '../utils/fileDownload';
 
 const formatDate = (value) => {
   if (!value) return '—';
@@ -42,15 +43,10 @@ const Certificates = () => {
     setDownloadingId(certificate.id);
     setError('');
     try {
-      const response = await api.get(certificate.download_url, { responseType: 'blob' });
-      const objectUrl = window.URL.createObjectURL(response.data);
-      const link = document.createElement('a');
-      link.href = objectUrl;
-      link.download = `TOMER_${certificate.level}_Sertifika.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(objectUrl);
+      await downloadAuthenticatedFile(
+        certificate.download_url,
+        `TOMER_${certificate.level}_Sertifika.pdf`
+      );
     } catch (requestError) {
       setError(requestError.response?.data?.error || 'Sertifika indirilemedi. Lütfen tekrar deneyin.');
     } finally {

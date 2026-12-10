@@ -1,6 +1,6 @@
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { getEffectiveUserRole, getRoleHomeRoute } from '../utils/authRole';
+import { getEffectiveUserRole, getRoleHomeRoute, mustChangePassword } from '../utils/authRole';
 
 // eslint-disable-next-line react/prop-types
 const ProtectedRoute = ({ allowedRoles = [], children }) => {
@@ -21,6 +21,10 @@ const ProtectedRoute = ({ allowedRoles = [], children }) => {
 
   if (!isAuthenticated || !user) {
     return <Navigate to={loginPath} state={{ from: location }} replace />;
+  }
+
+  if (mustChangePassword(user) && location.pathname !== '/sifre-belirle') {
+    return <Navigate to="/sifre-belirle" replace />;
   }
 
   const role = getEffectiveUserRole(user);

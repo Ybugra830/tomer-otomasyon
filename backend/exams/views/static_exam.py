@@ -1,21 +1,28 @@
 import logging
+import mimetypes
+from pathlib import Path
 
+from django.http import FileResponse
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.permissions import IsStudentRole
+from accounts.permissions import IsPasswordChangeCompleted, IsStudentRole
 
 from ..selectors import (
+    question_audio_for_user_get,
     static_exam_questions_for_user_get,
+    student_active_assignment_for_exam_get,
     student_available_assignments_queryset,
+    student_completed_assignment_review_get,
     student_own_evaluations_data_get,
     student_pending_assignments_queryset,
 )
 from ..serializers import (
     StudentAvailableAssignmentSerializer,
     StudentPendingAssignmentSerializer,
+    serialize_assignment_review,
     serialize_static_exam_question,
 )
 from ..services import ExamServiceError, static_exam_submit
@@ -66,8 +73,34 @@ class StudentOwnEvaluationListView(APIView):
         return _apply_no_cache_headers(Response(results, status=status.HTTP_200_OK))
 
 
+class StudentAssignmentReviewView(APIView):
+    """Öğrencinin yalnızca kendi tamamlanmış (TAMAMLANDI) sınavı için soru bazlı analiz ucu."""
+
+    permission_classes = [IsStudentRole]
+
+    def get(self, request, assignment_id):
+        try:
+            assignment, questions, answers_by_qid, writing_subs_by_qid = (
+                student_completed_assignment_review_get(
+                    student=request.user,
+                    assignment_id=assignment_id,
+                )
+            )
+        except ExamServiceError as exc:
+            return Response(exc.to_response_data(), status=exc.status_code)
+
+        payload = serialize_assignment_review(
+            assignment,
+            questions,
+            answers_by_qid,
+            writing_subs_by_qid=writing_subs_by_qid,
+            request=request,
+        )
+        return _apply_no_cache_headers(Response(payload, status=status.HTTP_200_OK))
+
+
 class GetStaticExamQuestionsView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsPasswordChangeCompleted]
 
     def get(self, request, exam_id):
         try:
@@ -78,7 +111,13 @@ class GetStaticExamQuestionsView(APIView):
         except ExamServiceError as exc:
             return Response(exc.to_response_data(), status=exc.status_code)
 
+        active_assignment = student_active_assignment_for_exam_get(
+            student=request.user,
+            exam_id=exam.id,
+        )
+
         return Response({
+            'assignment_id': active_assignment.id if active_assignment else None,
             'exam': {
                 'id': exam.id,
                 'title': exam.title,
@@ -118,3 +157,35 @@ class SubmitStaticExamView(APIView):
             )
 
         return Response(result, status=status.HTTP_200_OK)
+
+
+class QuestionAudioStreamView(APIView):
+    """Dinleme sorusu ses dosyasını yalnızca yetkili öğrenci/eğitmen/yöneticiye sunar."""
+
+    permission_classes = [IsAuthenticated, IsPasswordChangeCompleted]
+
+    def get(self, request, question_id):
+        try:
+            question = question_audio_for_user_get(
+                user=request.user,
+                question_id=question_id,
+            )
+        except ExamServiceError as exc:
+            return Response(exc.to_response_data(), status=exc.status_code)
+
+        try:
+            file_handle = question.audio_file.open('rb')
+        except (FileNotFoundError, OSError):
+            return Response(
+                {'error': 'Ses dosyası depolama alanında bulunamadı.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        filename = Path(question.audio_file.name).name or f'question_{question.id}.mp3'
+        content_type, _ = mimetypes.guess_type(filename)
+        return FileResponse(
+            file_handle,
+            as_attachment=False,
+            filename=filename,
+            content_type=content_type or 'audio/mpeg',
+        )

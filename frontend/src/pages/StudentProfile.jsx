@@ -1,5 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import TomerApi from '../services/TomerApi';
+import { useAuth } from '../context/AuthContext';
+import { useExperimentLogger } from '../hooks/useExperimentLogger';
 import {
   Info,
   GraduationCap
@@ -7,29 +9,47 @@ import {
 import StudentSidebar from '../components/StudentSidebar';
 
 const StudentProfile = () => {
+  const { user } = useAuth();
+  const { startTask, finishTask } = useExperimentLogger({ taskCode: 'G3' });
+  const loggedConfirmedLevelRef = useRef(false);
   const [profileData, setProfileData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  const fetchProfile = async () => {
-    try {
-      setLoading(true);
-      const data = await TomerApi.getStudentProfile();
-      setProfileData(data);
-      setError(null);
-    } catch (err) {
-      setError('Profil bilgileri yüklenirken bir hata oluştu.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
+    startTask({ taskCode: 'G3' });
+    const fetchProfile = async () => {
+      try {
+        setLoading(true);
+        const data = await TomerApi.getStudentProfile();
+        setProfileData(data);
+        setError(null);
+        if (data?.kesinSeviye && !loggedConfirmedLevelRef.current) {
+          loggedConfirmedLevelRef.current = true;
+          await finishTask({
+            taskCode: 'G3',
+            actionType: 'CONFIRMED_LEVEL_VIEW',
+            targetType: 'StudentProfile',
+            targetId: data.id || '',
+            isSuccess: true,
+            metadata: { confirmed_level: data.kesinSeviye },
+          });
+        }
+      } catch {
+        setError('Profil bilgileri yüklenirken bir hata oluştu.');
+      } finally {
+        setLoading(false);
+      }
+    };
     fetchProfile();
-  }, []);
+  }, [startTask, finishTask]);
 
-  // İsim senkronizasyonu
-  const studentName = localStorage.getItem('studentName') || 'Öğrenci';
+  const authUser = user?.user || user;
+  const studentName =
+    profileData?.adSoyad ||
+    `${authUser?.first_name || authUser?.ad || ''} ${authUser?.last_name || authUser?.soyad || ''}`.trim() ||
+    authUser?.username ||
+    'Öğrenci';
 
   if (loading && !profileData) {
     return (

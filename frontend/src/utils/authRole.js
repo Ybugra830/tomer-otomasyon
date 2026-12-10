@@ -44,3 +44,8 @@ export const getRoleHomeRoute = (role, fallbackPath = '/login') => {
   const normalized = String(role || '').trim().toUpperCase();
   return ROLE_HOME_ROUTES[normalized] || fallbackPath;
 };
+
+export const mustChangePassword = (authStateUser) => {
+  const candidates = getCandidateUserObjects(authStateUser);
+  return candidates.some((candidate) => candidate.must_change_password === true);
+};

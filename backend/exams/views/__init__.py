@@ -20,7 +20,9 @@ from .instructor import (
 )
 from .static_exam import (
     GetStaticExamQuestionsView,
+    QuestionAudioStreamView,
     StudentAssignedExamsView,
+    StudentAssignmentReviewView,
     StudentOwnEvaluationListView,
     StudentPendingExamsView,
     SubmitStaticExamView,
@@ -37,10 +39,12 @@ __all__ = [
     'AdminAssignExamView',
     'StudentPendingExamsView',
     'StudentAssignedExamsView',
+    'StudentAssignmentReviewView',
     'StudentOwnEvaluationListView',
     'InstructorAssignExamsView',
     'InstructorLevelUpStudentView',
     'GetStaticExamQuestionsView',
+    'QuestionAudioStreamView',
     'SubmitStaticExamView',
     'ToggleExamStatusView',
     'InstructorPendingSubmissionsView',

@@ -63,8 +63,13 @@ const StudentAnnouncements = () => {
                       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className={`px-3 py-1 ${cardColors[colorIdx]} text-xs font-black rounded-md tracking-wider`}>
-                            [{ann.instructor_name} Hoca]
+                            {ann.is_system_wide ? '[Sistem Yönetimi]' : `[${ann.instructor_name} Hoca]`}
                           </span>
+                          {ann.is_system_wide && (
+                            <span className="px-2.5 py-1 bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold rounded-md">
+                              Sistem Duyurusu
+                            </span>
+                          )}
                           {ann.is_personal && (
                             <span className="px-2.5 py-1 bg-amber-50 text-amber-700 border border-amber-200 text-xs font-semibold rounded-md">
                               Kişisel Değerlendirme

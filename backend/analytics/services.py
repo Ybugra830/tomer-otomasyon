@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from .models import ExperimentEventLog
@@ -114,3 +115,16 @@ def experiment_event_log_create(
         is_technical_interruption=bool(is_technical_interruption),
         metadata=metadata if isinstance(metadata, dict) else {},
     )
+
+
+@transaction.atomic
+def purge_user_experiment_logs(*, user):
+    """Kullanıcının aktörü veya doğrudan hedefi olduğu deney olay günlüklerini kalıcı siler."""
+    ExperimentEventLog.objects.filter(
+        Q(actor=user)
+        | (
+            Q(target_id=str(user.id))
+            & Q(target_type__in=('Student', 'StudentProfile', 'Instructor'))
+        )
+    ).delete()
+    return []

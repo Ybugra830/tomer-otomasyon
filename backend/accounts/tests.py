@@ -323,11 +323,14 @@ class InstructorManagementFaz2Tests(TestCase):
         )
         self.assertEqual(blocked_login.status_code, 401)
 
-        # 5. İlişkili kayıt varken ?hard=true güvenli şekilde pasife alır (silmez)
+        # 5. İlişkili kayıt varken ?hard=true eğitmeni ve bağlı tüm kayıtlarını kalıcı olarak siler
         Announcement.objects.create(instructor=created_user, title='Duyuru', content='Metin')
-        protected_delete = self.client.delete(f'/api/accounts/instructor/{instructor_id}/?hard=true')
-        self.assertEqual(protected_delete.status_code, 200)
-        self.assertTrue(CustomUser.objects.filter(id=instructor_id, is_active=False).exists())
+        hard_delete_with_records = self.client.delete(
+            f'/api/accounts/instructor/{instructor_id}/?hard=true'
+        )
+        self.assertEqual(hard_delete_with_records.status_code, 204)
+        self.assertFalse(CustomUser.objects.filter(id=instructor_id).exists())
+        self.assertFalse(Announcement.objects.filter(instructor_id=instructor_id).exists())
 
         # 6. İlişkili kaydı olmayan eğitmende ?hard=true -> 204 kalıcı silme
         clean_create = self.client.post(
@@ -347,17 +350,13 @@ class InstructorManagementFaz2Tests(TestCase):
         self.assertEqual(hard_delete_resp.status_code, 204)
         self.assertFalse(CustomUser.objects.filter(id=clean_id).exists())
 
-        # 7. ExperimentEventLog doğrulaması
-        for action in (
-            'ADMIN_INSTRUCTOR_CREATE',
-            'ADMIN_INSTRUCTOR_UPDATE',
-            'ADMIN_INSTRUCTOR_DEACTIVATE',
-            'ADMIN_INSTRUCTOR_DELETE',
-        ):
-            with self.subTest(action=action):
-                self.assertTrue(
-                    ExperimentEventLog.objects.filter(action_type=action, actor=self.admin).exists()
-                )
+        # 7. Kalıcı silinen kullanıcıların hedef alındığı logların temizlendiğini doğrula
+        self.assertFalse(
+            ExperimentEventLog.objects.filter(target_id=str(instructor_id)).exists()
+        )
+        self.assertFalse(
+            ExperimentEventLog.objects.filter(target_id=str(clean_id)).exists()
+        )
 
 
 
@@ -721,3 +720,817 @@ class StudentAuthRegistrationAndDashboardRegressionTests(TestCase):
         # 3. Aynı kimlik numarası ile mükerrer kayıt 400
         dup_resp = self.client.post('/api/accounts/register/student/', payload, format='json')
         self.assertEqual(dup_resp.status_code, 400)
+
+
+class P0AccountsHardeningTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+
+    def test_profile_update_blocks_self_activation_and_tampering_and_validates_files(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        student = CustomUser.objects.create_user(
+            username='p0-acc-student',
+            password='Password123!',
+            user_type='STUDENT',
+            is_active=True,
+        )
+        student.student_profile.identity_no = 'p0-acc-student'
+        student.student_profile.level = 'A1'
+        student.student_profile.is_approved = False
+        student.student_profile.approval_status = 'BEKLIYOR'
+        student.student_profile.save()
+
+        self.client.force_authenticate(student)
+        resp = self.client.post(
+            '/api/accounts/profile/update/',
+            {
+                'phone': '05559998877',
+                'identity_no': 'HIJACKED',
+                'is_approved': True,
+                'approval_status': 'ONAYLANDI',
+                'level': 'C2',
+            },
+            format='json',
+        )
+        self.assertEqual(resp.status_code, 200)
+        student.refresh_from_db()
+        student.student_profile.refresh_from_db()
+        self.assertEqual(student.student_profile.phone, '05559998877')
+        self.assertEqual(student.student_profile.identity_no, 'p0-acc-student')
+        self.assertFalse(student.student_profile.is_approved)
+        self.assertEqual(student.student_profile.approval_status, 'BEKLIYOR')
+        self.assertEqual(student.student_profile.level, 'A1')
+
+        bad_file = self.client.post(
+            '/api/accounts/profile/update/',
+            {'identity_document': SimpleUploadedFile('payload.exe', b'MZ')},
+            format='multipart',
+        )
+        self.assertEqual(bad_file.status_code, 400)
+
+    def test_student_document_download_permissions(self):
+        import shutil
+        import tempfile
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.test import override_settings
+
+        temp_dir = tempfile.mkdtemp()
+        self.addCleanup(lambda: shutil.rmtree(temp_dir, ignore_errors=True))
+
+        admin = CustomUser.objects.create_user(
+            username='p0-doc-admin', password='Password123!', user_type='ADMIN', is_staff=True
+        )
+        instructor = CustomUser.objects.create_user(
+            username='p0-doc-inst', password='Password123!', user_type='INSTRUCTOR'
+        )
+        student = CustomUser.objects.create_user(
+            username='p0-doc-stu1', password='Password123!', user_type='STUDENT'
+        )
+        other_student = CustomUser.objects.create_user(
+            username='p0-doc-stu2', password='Password123!', user_type='STUDENT'
+        )
+
+        with override_settings(MEDIA_ROOT=temp_dir):
+            student.student_profile.identity_document = SimpleUploadedFile('id.pdf', b'%PDF-1.4-id')
+            student.student_profile.save(update_fields=['identity_document'])
+
+            url = f'/api/accounts/documents/{student.id}/identity/'
+            self.assertEqual(self.client.get(url).status_code, 401)
+
+            for unauthorized in (instructor, other_student):
+                self.client.force_authenticate(unauthorized)
+                self.assertEqual(self.client.get(url).status_code, 403)
+
+            for authorized in (student, admin):
+                self.client.force_authenticate(authorized)
+                res = self.client.get(url)
+                self.assertEqual(res.status_code, 200)
+                self.assertTrue(b''.join(res.streaming_content).startswith(b'%PDF-1.4-id'))
+
+            # Direct /media/ URL must never expose student documents even when DEBUG=True
+            with override_settings(DEBUG=True):
+                anon = APIClient()
+                self.assertEqual(anon.get(student.student_profile.identity_document.url).status_code, 404)
+
+            # Profile, admin list, and admin detail must return protected download URLs (never /media/)
+            self.client.force_authenticate(student)
+            prof_resp = self.client.get('/api/accounts/profile/')
+            self.assertEqual(prof_resp.status_code, 200)
+            self.assertIn(url, prof_resp.data['identity_document_url'])
+            self.assertNotIn('/media/', prof_resp.data['identity_document_url'])
+
+            self.client.force_authenticate(admin)
+            list_resp = self.client.get('/api/admin-dashboard-bekleyenler/')
+            row = next(r for r in list_resp.data['results'] if r['tc'] == student.username)
+            self.assertIn(url, row['kimlik_dosyasi_url'])
+            self.assertNotIn('/media/', row['kimlik_dosyasi_url'])
+
+            detail_resp = self.client.get(f'/api/basvuru-detay/{student.username}/')
+            self.assertEqual(detail_resp.status_code, 200)
+            self.assertIn(url, detail_resp.data['basvurular'][0]['kimlik_dosyasi_url'])
+            self.assertNotIn('/media/', detail_resp.data['basvurular'][0]['kimlik_dosyasi_url'])
+
+    def test_instructor_login_wrong_password_does_not_leak_deactivation_state(self):
+        deactivated = CustomUser.objects.create_user(
+            username='p0-inactive-inst',
+            password='RightPassword123!',
+            user_type='INSTRUCTOR',
+            is_active=False,
+        )
+        deactivated.instructor_profile.sicil_no = 'SICIL-INACT'
+        deactivated.instructor_profile.department = 'turkce'
+        deactivated.instructor_profile.save()
+
+        wrong_pw = self.client.post(
+            '/api/accounts/login/instructor/',
+            {'username': 'SICIL-INACT', 'password': 'WrongPassword'},
+            format='json',
+        )
+        self.assertEqual(wrong_pw.status_code, 401)
+        self.assertEqual(wrong_pw.data['error'], 'Eğitmen bulunamadı veya kimlik bilgileri hatalı.')
+
+        right_pw = self.client.post(
+            '/api/accounts/login/instructor/',
+            {'username': 'SICIL-INACT', 'password': 'RightPassword123!'},
+            format='json',
+        )
+        self.assertEqual(right_pw.status_code, 401)
+        self.assertIn('pasife alınmıştır', right_pw.data['error'])
+
+
+class StrictInputAndPasswordPolicyTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+
+    def _base_register_payload(self, **overrides):
+        payload = {
+            'identityNo': '11122233399',
+            'firstName': 'Zeynep',
+            'lastName': 'Kaya',
+            'email': 'zeynep.policy@example.com',
+            'phone': '+905551112233',
+            'password': 'Ogrenci123!',
+            'language': 'turkce',
+            'level': 'A1',
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_student_register_rejects_invalid_tc_identity_numbers(self):
+        invalid_identities = [
+            '12345',                 # too short (<6)
+            'AB12',                  # too short (<6)
+            'A12345678901234567890', # too long (21 chars >20)
+            '12345-67890',           # hyphen
+            'U12345!@',              # special symbols
+            'AB 12345',              # space inside
+        ]
+        for bad_id in invalid_identities:
+            resp = self.client.post(
+                '/api/accounts/register/student/',
+                self._base_register_payload(identityNo=bad_id),
+                format='json',
+            )
+            self.assertEqual(resp.status_code, 400, f'Expected 400 for identity={bad_id!r}, got {resp.status_code}')
+
+    def test_student_register_accepts_valid_passport_numbers(self):
+        passport_cases = [
+            ('U12345678', 'U12345678', 'pass1@example.com'),
+            ('tr987654', 'TR987654', 'pass2@example.com'),
+            ('DE998877665544', 'DE998877665544', 'pass3@example.com'),
+        ]
+        for raw_passport, expected_saved, email in passport_cases:
+            resp = self.client.post(
+                '/api/accounts/register/student/',
+                self._base_register_payload(identityNo=raw_passport, email=email),
+                format='json',
+            )
+            self.assertEqual(
+                resp.status_code,
+                201,
+                f'Expected 201 for passport={raw_passport!r}, got {resp.status_code}: {resp.data}',
+            )
+            created_user = CustomUser.objects.select_related('student_profile').get(username=expected_saved)
+            self.assertEqual(created_user.student_profile.identity_no, expected_saved)
+
+    def test_admin_dashboard_exams_solved_today_counts_static_assignments_in_local_timezone(self):
+        from datetime import datetime, timedelta, timezone as dt_timezone
+        from django.utils import timezone
+        from api.models import Seviye
+        from exams.models import LevelExam, StudentExamAssignment, StudentExamSession
+
+        admin = CustomUser.objects.create_user(
+            username='stats-admin-tz',
+            password='AdminPassword123!',
+            user_type='ADMIN',
+            is_staff=True,
+            is_active=True,
+        )
+        student = CustomUser.objects.create_user(
+            username='55544433322',
+            password='StudentPassword123!',
+            user_type='STUDENT',
+            is_active=True,
+        )
+        level_a1, _ = Seviye.objects.get_or_create(ad='A1')
+        exam = LevelExam.objects.create(
+            title='Bugün Çözülen Test',
+            exam_type='GRAMMAR',
+            language='turkce',
+            level=level_a1,
+            is_published=True,
+        )
+
+        # Bugün tamamlanmış 2 statik atama (sayılmalı)
+        now = timezone.now()
+        StudentExamAssignment.objects.create(
+            student=student, exam=exam, status='TAMAMLANDI', achieved_score=85, completed_at=now
+        )
+        StudentExamAssignment.objects.create(
+            student=student, exam=exam, status='TAMAMLANDI', achieved_score=90, completed_at=now
+        )
+        # Dün tamamlanmış 1 statik atama ve bekleyen 1 atama (sayılmamalı)
+        StudentExamAssignment.objects.create(
+            student=student,
+            exam=exam,
+            status='TAMAMLANDI',
+            achieved_score=75,
+            completed_at=now - timedelta(days=2),
+        )
+        StudentExamAssignment.objects.create(
+            student=student, exam=exam, status='BEKLIYOR'
+        )
+        # Eski StudentExamSession kaydı (sayılmamalı)
+        StudentExamSession.objects.create(
+            student=student, exam=exam, current_level=level_a1, is_completed=True
+        )
+
+        self.client.force_authenticate(admin)
+        resp = self.client.get('/api/admin/dashboard-stats/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data['exams_solved_today'], 2)
+
+        # Türkçe tarih formatlama: UTC 21:30 -> Europe/Istanbul ertesi gün 00:30 ve Türkçe ay adı
+        from tomer_core.datetime_utils import (
+            format_tr_date,
+            format_tr_date_verbose,
+            format_tr_datetime,
+            format_tr_datetime_verbose,
+        )
+        utc_dt = datetime(2026, 12, 8, 21, 30, tzinfo=dt_timezone.utc)
+        self.assertEqual(format_tr_date(utc_dt), '09.12.2026')
+        self.assertEqual(format_tr_datetime(utc_dt), '09.12.2026 00:30')
+        self.assertEqual(format_tr_date_verbose(utc_dt), '09 Aralık 2026')
+        self.assertEqual(format_tr_datetime_verbose(utc_dt), '09 Aralık 2026 - 00:30')
+
+    def test_student_register_rejects_invalid_phone_numbers(self):
+        invalid_phones = [
+            '0555abc1234',       # contains letters
+            'telefon12345',      # letters
+            '0555@123456',       # disallowed symbol
+            '055512345',         # 9 digits (<10)
+            '1234567890123456',  # 16 digits (>15)
+        ]
+        for idx, bad_phone in enumerate(invalid_phones):
+            resp = self.client.post(
+                '/api/accounts/register/student/',
+                self._base_register_payload(
+                    identityNo=f'2223334445{idx}',
+                    email=f'badphone{idx}@example.com',
+                    phone=bad_phone,
+                ),
+                format='json',
+            )
+            self.assertEqual(resp.status_code, 400, f'Expected 400 for phone={bad_phone!r}, got {resp.status_code}')
+
+    def test_student_register_enforces_standard_password_policy(self):
+        weak_passwords = [
+            'Ab1!567',            # 7 chars (<8)
+            'A' * 62 + 'b1!',     # 65 chars (>64)
+            'abcdef1!',           # missing uppercase
+            'ABCDEF1!',           # missing lowercase
+            'Abcdefg!',           # missing digit
+            'Abcdefg1',           # missing special character
+        ]
+        for idx, bad_pw in enumerate(weak_passwords):
+            resp = self.client.post(
+                '/api/accounts/register/student/',
+                self._base_register_payload(
+                    identityNo=f'3334445556{idx}',
+                    email=f'weakpw{idx}@example.com',
+                    password=bad_pw,
+                ),
+                format='json',
+            )
+            self.assertEqual(resp.status_code, 400, f'Expected 400 for password={bad_pw!r}, got {resp.status_code}')
+
+    def test_student_register_accepts_compliant_tc_phone_and_password(self):
+        resp = self.client.post(
+            '/api/accounts/register/student/',
+            self._base_register_payload(),
+            format='json',
+        )
+        self.assertEqual(resp.status_code, 201)
+
+    def test_force_password_change_enforces_standard_password_policy(self):
+        instructor = CustomUser.objects.create_user(
+            username='policy-inst-01',
+            password='Egitmen123!',
+            user_type='INSTRUCTOR',
+            is_active=True,
+            must_change_password=True,
+        )
+        self.client.force_authenticate(instructor)
+
+        weak_passwords = [
+            'Ab1!567',            # <8 chars
+            'A' * 62 + 'b1!',     # >64 chars
+            'abcdef1!',           # no uppercase
+            'ABCDEF1!',           # no lowercase
+            'Abcdefg!',           # no digit
+            'Abcdefg1',           # no special char
+        ]
+        for bad_pw in weak_passwords:
+            resp = self.client.post(
+                '/api/accounts/instructor/change-password/',
+                {'new_password': bad_pw},
+                format='json',
+            )
+            self.assertEqual(resp.status_code, 400, f'Expected 400 for password={bad_pw!r}, got {resp.status_code}')
+
+        ok_resp = self.client.post(
+            '/api/accounts/instructor/change-password/',
+            {'new_password': 'Egitmen123!'},
+            format='json',
+        )
+        self.assertEqual(ok_resp.status_code, 200)
+        instructor.refresh_from_db()
+        self.assertFalse(instructor.must_change_password)
+
+    def test_profile_update_rejects_phone_with_letters(self):
+        student = CustomUser.objects.create_user(
+            username='policy-prof-stu',
+            password='Ogrenci123!',
+            user_type='STUDENT',
+            is_active=True,
+        )
+        self.client.force_authenticate(student)
+        bad_resp = self.client.post(
+            '/api/accounts/profile/update/',
+            {'phone': '0555abc1234'},
+            format='json',
+        )
+        self.assertEqual(bad_resp.status_code, 400)
+
+
+class P1AcceptanceAndHardDeleteRegressionTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = CustomUser.objects.create_user(
+            username='p1-admin',
+            password='AdminPassword123!',
+            user_type='ADMIN',
+            is_staff=True,
+            is_superuser=True,
+            is_active=True,
+        )
+
+    def test_p1_1_logout_blacklists_refresh_token_and_blocks_refresh(self):
+        student = CustomUser.objects.create_user(
+            username='11122233344',
+            password='OgrenciPassword1!',
+            first_name='Ayse',
+            last_name='Demir',
+            user_type='STUDENT',
+            is_active=True,
+        )
+        student.student_profile.approval_status = 'ONAYLANDI'
+        student.student_profile.is_approved = True
+        student.student_profile.save()
+
+        other_student = CustomUser.objects.create_user(
+            username='22233344455',
+            password='OgrenciPassword1!',
+            user_type='STUDENT',
+            is_active=True,
+        )
+        other_student.student_profile.approval_status = 'ONAYLANDI'
+        other_student.student_profile.is_approved = True
+        other_student.student_profile.save()
+
+        login_resp = self.client.post(
+            '/api/accounts/login/student/',
+            {'tc_pasaport_no': student.username, 'password': 'OgrenciPassword1!'},
+            format='json',
+        )
+        self.assertEqual(login_resp.status_code, 200)
+        access_token = login_resp.data['access']
+        refresh_token = login_resp.data['refresh']
+
+        # Başka kullanıcının refresh token'ını iptal edemez (403)
+        other_client = APIClient()
+        other_client.force_authenticate(other_student)
+        cross_logout = other_client.post(
+            '/api/accounts/logout/',
+            {'refresh': refresh_token},
+            format='json',
+        )
+        self.assertEqual(cross_logout.status_code, 403)
+
+        # Kendi refresh token'ı ile çıkış -> 200
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {access_token}')
+        logout_resp = self.client.post(
+            '/api/accounts/logout/',
+            {'refresh': refresh_token},
+            format='json',
+        )
+        self.assertEqual(logout_resp.status_code, 200)
+
+        # Aynı refresh token ile /api/token/refresh/ denemesi -> 401
+        refresh_resp = APIClient().post(
+            '/api/token/refresh/',
+            {'refresh': refresh_token},
+            format='json',
+        )
+        self.assertEqual(refresh_resp.status_code, 401)
+
+    def test_p1_2_must_change_password_locks_api_and_unlocks_after_change(self):
+        instructor = CustomUser.objects.create_user(
+            username='p1-locked-inst',
+            email='locked.inst@ozal.edu.tr',
+            password='TempPassword123!',
+            first_name='Kilitli',
+            last_name='Egitmen',
+            user_type='INSTRUCTOR',
+            is_active=True,
+            is_first_login=True,
+            must_change_password=True,
+        )
+        instructor.instructor_profile.department = 'turkce'
+        instructor.instructor_profile.save()
+
+        self.client.force_authenticate(instructor)
+
+        # /api/accounts/me/ erişilebilir ve must_change_password=True döner
+        me_resp = self.client.get('/api/accounts/me/')
+        self.assertEqual(me_resp.status_code, 200)
+        self.assertTrue(me_resp.data['must_change_password'])
+        self.assertTrue(me_resp.data['user']['must_change_password'])
+
+        # Diğer API uçları 403 ile kilitlidir
+        for locked_url in (
+            '/api/instructor-dashboard-summary/',
+            '/api/exams/admin/list/',
+            '/api/education/instructor/students/',
+        ):
+            with self.subTest(url=locked_url):
+                resp = self.client.get(locked_url)
+                self.assertEqual(resp.status_code, 403)
+
+        # Şifre değiştirme ucu erişilebilir ve kilidi açar
+        change_resp = self.client.post(
+            '/api/accounts/instructor/change-password/',
+            {'new_password': 'YeniGucluSifre123!'},
+            format='json',
+        )
+        self.assertEqual(change_resp.status_code, 200)
+        self.assertFalse(change_resp.data['must_change_password'])
+
+        me_after = self.client.get('/api/accounts/me/')
+        self.assertEqual(me_after.status_code, 200)
+        self.assertFalse(me_after.data['must_change_password'])
+
+        # Kilit kalktıktan sonra eğitmen uçları 200 döner
+        self.assertEqual(self.client.get('/api/instructor-dashboard-summary/').status_code, 200)
+        self.assertEqual(self.client.get('/api/exams/admin/list/').status_code, 200)
+
+    def test_p1_3_student_registration_supports_c2_canonical_language_and_pending_message(self):
+        resp = self.client.post(
+            '/api/accounts/register/student/',
+            {
+                'firstName': 'Cem',
+                'lastName': 'Kaya',
+                'identityNo': '98765432101',
+                'email': 'cem.kaya@example.com',
+                'phone': '05321234567',
+                'password': 'StrongPassword123!',
+                'language': 'Almanca',
+                'level': 'C2',
+            },
+            format='json',
+        )
+        self.assertEqual(resp.status_code, 201)
+        self.assertIn('yönetici onayından sonra', resp.data['message'].lower())
+        self.assertNotIn('şimdi giriş yapabilirsiniz', resp.data['message'].lower())
+
+        user = CustomUser.objects.select_related('student_profile').get(username='98765432101')
+        self.assertFalse(user.is_active)
+        self.assertEqual(user.student_profile.language, 'almanca')
+        self.assertEqual(user.student_profile.level, 'C2')
+        self.assertEqual(user.student_profile.approval_status, 'BEKLIYOR')
+
+        bad_level = self.client.post(
+            '/api/accounts/register/student/',
+            {
+                'firstName': 'Bad',
+                'lastName': 'Level',
+                'identityNo': '98765432102',
+                'password': 'StrongPassword123!',
+                'language': 'turkce',
+                'level': 'C9',
+            },
+            format='json',
+        )
+        self.assertEqual(bad_level.status_code, 400)
+
+    def test_item_10_hard_delete_student_and_instructor_purges_all_records_and_files(self):
+        import os
+        import tempfile
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.test import override_settings
+        from accounts.models import StudentProfile
+        from analytics.models import ExperimentEventLog
+        from api.models import Aday, Seviye
+        from communications.models import Announcement
+        from education.models import (
+            CourseMaterial,
+            InstructorTask,
+            LiveClass,
+            MaterialCategory,
+            StudentCertificate,
+            StudentNote,
+        )
+        from exams.models import (
+            LevelExam,
+            Question,
+            StudentAnswer,
+            StudentExamAssignment,
+            StudentExamResult,
+            StudentExamSession,
+            StudentLevelEvaluation,
+            StudentWritingSubmission,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_media:
+            with override_settings(MEDIA_ROOT=tmp_media):
+                level_b1, _ = Seviye.objects.get_or_create(ad='B1')
+                inst = CustomUser.objects.create_user(
+                    username='hd-inst-1',
+                    email='hd.inst@ozal.edu.tr',
+                    password='StrongPassword123!',
+                    user_type='INSTRUCTOR',
+                    is_active=True,
+                )
+                inst.instructor_profile.department = 'ingilizce'
+                inst.instructor_profile.save()
+
+                stu = CustomUser.objects.create_user(
+                    username='88877766655',
+                    email='hd.stu@example.com',
+                    password='StrongPassword123!',
+                    user_type='STUDENT',
+                    is_active=True,
+                )
+                stu.student_profile.language = 'ingilizce'
+                stu.student_profile.level = 'B1'
+                stu.student_profile.identity_no = '88877766655'
+                stu.student_profile.approval_status = 'ONAYLANDI'
+                stu.student_profile.is_approved = True
+                stu.student_profile.identity_document = SimpleUploadedFile(
+                    'stu_id.pdf', b'%PDF-1.4-id'
+                )
+                stu.student_profile.discount_document = SimpleUploadedFile(
+                    'stu_disc.pdf', b'%PDF-1.4-disc'
+                )
+                stu.student_profile.save()
+                id_doc_path = stu.student_profile.identity_document.path
+                disc_doc_path = stu.student_profile.discount_document.path
+
+                exam = LevelExam.objects.create(
+                    title='HD Test Exam',
+                    exam_type='GRAMMAR',
+                    language='ingilizce',
+                    level=level_b1,
+                    is_published=True,
+                )
+                q = Question.objects.create(
+                    level=level_b1,
+                    language='ingilizce',
+                    question_type='GRAMMAR',
+                    text='Q?',
+                    option_a='A',
+                    option_b='B',
+                    correct_answer='A',
+                )
+                exam.questions.add(q)
+
+                StudentExamAssignment.objects.create(
+                    student=stu, exam=exam, assigned_by=inst, status='TAMAMLANDI', achieved_score=80
+                )
+                StudentExamSession.objects.create(student=stu, exam=exam, current_level=level_b1)
+                StudentExamResult.objects.create(user=stu, exam=exam, score=80, is_passed=True)
+                StudentAnswer.objects.create(student=stu, exam=exam, question=q, selected_option='A', is_correct=True)
+                StudentWritingSubmission.objects.create(student=stu, exam=exam, question=q, user_text='essay')
+                StudentLevelEvaluation.objects.create(
+                    student=stu,
+                    instructor=inst,
+                    evaluated_level='B1',
+                    average_score=85,
+                    is_passed=True,
+                    assigned_new_level='B2',
+                )
+                cat = MaterialCategory.objects.create(name='HD Cat', icon_type='pdf')
+                shared_mat = CourseMaterial.objects.create(
+                    title='Shared Course PDF',
+                    category=cat,
+                    language='ingilizce',
+                    level='B1',
+                    file=SimpleUploadedFile('shared.pdf', b'%PDF-1.4-shared'),
+                    uploaded_by=inst,
+                )
+                StudentNote.objects.create(student=stu, material=shared_mat, note_text='My note')
+                task = InstructorTask.objects.create(
+                    instructor=inst,
+                    student=stu,
+                    title='Task 1',
+                    task_type='okuma',
+                    file=SimpleUploadedFile('task1.pdf', b'%PDF-1.4-task'),
+                )
+                task_file_path = task.file.path
+                cert = StudentCertificate.objects.create(
+                    student=stu,
+                    instructor=inst,
+                    level='B1',
+                    certificate_file=SimpleUploadedFile('cert.pdf', b'%PDF-1.4-cert'),
+                )
+                cert_file_path = cert.certificate_file.path
+                Announcement.objects.create(
+                    instructor=inst,
+                    target_student=stu.student_profile,
+                    title='Personal',
+                    content='Hello',
+                )
+                LiveClass.objects.create(
+                    instructor=inst,
+                    meet_link='https://meet.google.com/hd-test',
+                    is_active=True,
+                )
+                ExperimentEventLog.objects.create(
+                    action_type='EXAM_SUBMIT',
+                    task_code='G2',
+                    actor=stu,
+                    target_type='Student',
+                    target_id=str(stu.id),
+                )
+                Aday.objects.create(
+                    tc_pasaport_no='88877766655',
+                    ad='Test',
+                    soyad='Stu',
+                    telefon1='05551112233',
+                    eposta='hd.stu@example.com',
+                )
+
+                for path in (id_doc_path, disc_doc_path, task_file_path, cert_file_path):
+                    self.assertTrue(os.path.exists(path))
+
+                self.client.force_authenticate(self.admin)
+                with self.captureOnCommitCallbacks(execute=True):
+                    del_stu_resp = self.client.delete(f'/api/accounts/student/{stu.id}/')
+                self.assertEqual(del_stu_resp.status_code, 204)
+
+                # Öğrenciye ait tüm kayıtlar ve dosyalar silinmiş olmalı
+                self.assertFalse(CustomUser.objects.filter(id=stu.id).exists())
+                self.assertFalse(StudentProfile.objects.filter(user_id=stu.id).exists())
+                self.assertFalse(StudentExamAssignment.objects.filter(student_id=stu.id).exists())
+                self.assertFalse(StudentExamSession.objects.filter(student_id=stu.id).exists())
+                self.assertFalse(StudentExamResult.objects.filter(user_id=stu.id).exists())
+                self.assertFalse(StudentAnswer.objects.filter(student_id=stu.id).exists())
+                self.assertFalse(StudentWritingSubmission.objects.filter(student_id=stu.id).exists())
+                self.assertFalse(StudentLevelEvaluation.objects.filter(student_id=stu.id).exists())
+                self.assertFalse(StudentCertificate.objects.filter(student_id=stu.id).exists())
+                self.assertFalse(InstructorTask.objects.filter(student_id=stu.id).exists())
+                self.assertFalse(StudentNote.objects.filter(student_id=stu.id).exists())
+                self.assertFalse(Announcement.objects.filter(title='Personal').exists())
+                self.assertFalse(ExperimentEventLog.objects.filter(actor_id=stu.id).exists())
+                self.assertFalse(Aday.objects.filter(tc_pasaport_no='88877766655').exists())
+                for path in (id_doc_path, disc_doc_path, task_file_path, cert_file_path):
+                    self.assertFalse(os.path.exists(path), f'File should have been purged: {path}')
+
+                # Şimdi ilişkili kaydı bulunan eğitmeni de kalıcı sil (PROTECT kayıt ekleyerek test et)
+                stu2 = CustomUser.objects.create_user(
+                    username='77766655544',
+                    password='StrongPassword123!',
+                    user_type='STUDENT',
+                    is_active=True,
+                )
+                cert2 = StudentCertificate.objects.create(
+                    student=stu2,
+                    instructor=inst,
+                    level='A1',
+                    certificate_file=SimpleUploadedFile('cert2.pdf', b'%PDF-1.4-cert2'),
+                )
+                cert2_path = cert2.certificate_file.path
+                StudentLevelEvaluation.objects.create(
+                    student=stu2,
+                    instructor=inst,
+                    evaluated_level='A1',
+                    average_score=90,
+                    is_passed=True,
+                    assigned_new_level='A2',
+                )
+                Announcement.objects.create(instructor=inst, title='Inst Ann', content='Body')
+
+                with self.captureOnCommitCallbacks(execute=True):
+                    del_inst_resp = self.client.delete(f'/api/accounts/instructor/{inst.id}/?hard=true')
+                self.assertEqual(del_inst_resp.status_code, 204)
+
+                self.assertFalse(CustomUser.objects.filter(id=inst.id).exists())
+                self.assertFalse(LiveClass.objects.filter(instructor_id=inst.id).exists())
+                self.assertFalse(Announcement.objects.filter(title='Inst Ann').exists())
+                self.assertFalse(StudentCertificate.objects.filter(id=cert2.id).exists())
+                self.assertFalse(StudentLevelEvaluation.objects.filter(instructor_id=inst.id).exists())
+                self.assertFalse(os.path.exists(cert2_path))
+
+                # Ortak ders materyali korunur, sadece uploaded_by=None olur
+                shared_mat.refresh_from_db()
+                self.assertIsNone(shared_mat.uploaded_by)
+
+
+class P2InstructorResetPasswordAndSignalOptimizationTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = CustomUser.objects.create_user(
+            username='p2-reset-admin',
+            password='AdminPassword123!',
+            user_type='ADMIN',
+            is_staff=True,
+            is_active=True,
+        )
+        self.instructor = CustomUser.objects.create_user(
+            username='p2-reset-inst',
+            email='p2.reset.inst@ozal.edu.tr',
+            password='OldPassword123!',
+            first_name='Mert',
+            last_name='Kaya',
+            user_type='INSTRUCTOR',
+            is_active=True,
+            is_first_login=False,
+            must_change_password=False,
+        )
+        self.instructor.instructor_profile.sicil_no = 'P2-SICIL-01'
+        self.instructor.instructor_profile.department = 'turkce'
+        self.instructor.instructor_profile.save()
+
+        self.student = CustomUser.objects.create_user(
+            username='p2-reset-stu',
+            password='StudentPassword123!',
+            user_type='STUDENT',
+            is_active=True,
+        )
+
+    def test_p2_admin_can_reset_instructor_password_with_must_change_flag(self):
+        # Eğitmen ve öğrenci erişemez (403)
+        for non_admin in (self.instructor, self.student):
+            self.client.force_authenticate(non_admin)
+            denied = self.client.post(f'/api/accounts/instructor/{self.instructor.id}/reset-password/')
+            self.assertEqual(denied.status_code, 403)
+
+        # Admin tek seferlik geçici şifre üretebilir
+        self.client.force_authenticate(self.admin)
+        resp = self.client.post(f'/api/accounts/instructor/{self.instructor.id}/reset-password/')
+        self.assertEqual(resp.status_code, 200)
+        temp_pw = resp.data['temporary_password']
+        self.assertGreaterEqual(len(temp_pw), 12)
+        self.assertTrue(resp.data['must_change_password'])
+
+        self.instructor.refresh_from_db()
+        self.assertTrue(self.instructor.must_change_password)
+        self.assertTrue(self.instructor.is_first_login)
+        self.assertFalse(self.instructor.check_password('OldPassword123!'))
+        self.assertTrue(self.instructor.check_password(temp_pw))
+
+        # Geçici şifre ile giriş -> must_change_password=True döner
+        anon_client = APIClient()
+        login_resp = anon_client.post(
+            '/api/accounts/login/instructor/',
+            {'username': 'P2-SICIL-01', 'password': temp_pw},
+            format='json',
+        )
+        self.assertEqual(login_resp.status_code, 200)
+        self.assertTrue(login_resp.data['must_change_password'])
+
+    def test_p2_last_login_update_does_not_write_to_profile_tables(self):
+        from django.contrib.auth.models import update_last_login
+
+        # update_last_login yalnızca CustomUser.last_login alanını tek UPDATE ile günceller
+        with self.assertNumQueries(1):
+            update_last_login(None, user=self.student)
+
+        with self.assertNumQueries(1):
+            update_last_login(None, user=self.instructor)
+
+
+

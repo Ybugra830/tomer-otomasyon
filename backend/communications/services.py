@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.db.models import Q
 
 from analytics.services import experiment_event_log_create
 
@@ -12,6 +13,10 @@ class CommunicationServiceError(Exception):
 
 class AnnouncementNotFoundError(CommunicationServiceError):
     status_code = 404
+
+
+class AnnouncementPermissionError(CommunicationServiceError):
+    status_code = 403
 
 
 @transaction.atomic
@@ -84,6 +89,18 @@ def announcement_create_by_instructor(*, instructor_user, title, content):
 
 
 @transaction.atomic
+def announcement_delete_by_instructor(*, instructor_user, announcement_id):
+    """Eğitmenin yalnızca kendi oluşturduğu (sistem geneli olmayan) duyuruyu silmesini sağlar."""
+    announcement = Announcement.objects.filter(id=announcement_id).first()
+    if announcement is None:
+        raise AnnouncementNotFoundError('Duyuru bulunamadı.')
+    if announcement.is_system_wide or announcement.instructor_id != instructor_user.id:
+        raise AnnouncementPermissionError('Yalnızca kendi oluşturduğunuz duyuruları silebilirsiniz.')
+    announcement.delete()
+    return True
+
+
+@transaction.atomic
 def create_personal_announcement(instructor, student_profile, title, content):
     """Belirli bir öğrenciye özel kişisel duyuru/değerlendirme bildirimi oluşturur."""
     cleaned_title = str(title or '').strip()
@@ -99,3 +116,12 @@ def create_personal_announcement(instructor, student_profile, title, content):
         target_role='STUDENT',
         priority='normal',
     )
+
+
+@transaction.atomic
+def purge_user_communication_records(*, user):
+    """Kullanıcının oluşturduğu veya kişisel hedefi olduğu duyuruları kalıcı olarak siler."""
+    Announcement.objects.filter(
+        Q(instructor=user) | Q(target_student__user=user)
+    ).delete()
+    return []

@@ -154,13 +154,35 @@ AUTH_PASSWORD_VALIDATORS = [
 # Internationalization
 # https://docs.djangoproject.com/en/6.0/topics/i18n/
 
-LANGUAGE_CODE = 'en-us'
+LANGUAGE_CODE = 'tr-tr'
 
-TIME_ZONE = 'UTC'
+TIME_ZONE = 'Europe/Istanbul'
 
 USE_I18N = True
 
 USE_TZ = True
+
+
+def build_caches_config(redis_url=''):
+    """REDIS_URL tanımlıysa RedisCache, tanımsızsa yerel LocMemCache döndürür."""
+    cleaned_url = str(redis_url or '').strip()
+    if cleaned_url:
+        return {
+            'default': {
+                'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+                'LOCATION': cleaned_url,
+            }
+        }
+    return {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+            'LOCATION': 'tomer-local-cache',
+        }
+    }
+
+
+REDIS_URL = os.getenv('REDIS_URL', '').strip()
+CACHES = build_caches_config(REDIS_URL)
 
 
 # Static files (CSS, JavaScript, Images)
@@ -204,6 +226,7 @@ if USE_AZURE_STORAGE:
         'account_key': AZURE_ACCOUNT_KEY,
         'azure_container': AZURE_CONTAINER,
         'overwrite_files': False,
+        'expiration_secs': int(os.getenv('AZURE_URL_EXPIRATION_SECS', '300')),
     }
     if AZURE_CUSTOM_DOMAIN:
         _azure_storage_options['custom_domain'] = AZURE_CUSTOM_DOMAIN
@@ -217,7 +240,9 @@ if USE_AZURE_STORAGE:
     }
 
 
-LOAD_TEST_DISABLE_THROTTLE = _get_bool_env('LOAD_TEST_DISABLE_THROTTLE', default=False)
+LOAD_TEST_DISABLE_THROTTLE = _get_bool_env('LOAD_TEST_DISABLE_THROTTLE', default=False) and (
+    DEBUG or _get_bool_env('ALLOW_LOAD_TEST_IN_PROD', default=False)
+)
 
 _default_throttle_classes = (
     ()
@@ -235,6 +260,7 @@ REST_FRAMEWORK = {
     ),
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
+        'accounts.permissions.IsPasswordChangeCompleted',
     ),
     'DEFAULT_THROTTLE_CLASSES': _default_throttle_classes,
     'DEFAULT_THROTTLE_RATES': {

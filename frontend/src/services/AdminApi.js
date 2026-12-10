@@ -20,6 +20,11 @@ export const reviewStudentApplication = async (id, action) => {
   return response.data;
 };
 
+export const deleteStudent = async (studentId) => {
+  const response = await api.delete(`accounts/student/${studentId}/`);
+  return response.data;
+};
+
 export const getAdminInstructors = async (params = {}) => {
   const response = await api.get('accounts/instructor/list/', { params });
   return response.data;
@@ -39,6 +44,11 @@ export const deleteInstructor = async (id, { hard = false } = {}) => {
   const response = await api.delete(`accounts/instructor/${id}/`, {
     params: hard ? { hard: 'true' } : undefined,
   });
+  return response.data;
+};
+
+export const resetInstructorPassword = async (id) => {
+  const response = await api.post(`accounts/instructor/${id}/reset-password/`);
   return response.data;
 };
 

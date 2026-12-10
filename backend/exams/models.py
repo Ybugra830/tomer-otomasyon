@@ -272,6 +272,8 @@ class StudentExamAssignment(models.Model):
     )
     achieved_score = models.FloatField(null=True, blank=True, verbose_name='Alınan Puan')
     assigned_at = models.DateTimeField(auto_now_add=True, verbose_name='Atanma Tarihi')
+    started_at = models.DateTimeField(null=True, blank=True, verbose_name='Başlama Zamanı')
+    completed_at = models.DateTimeField(null=True, blank=True, verbose_name='Tamamlanma Zamanı')
 
     class Meta:
         verbose_name = 'Sınav Ataması'
@@ -308,6 +310,7 @@ class StudentAnswer(models.Model):
     text_answer = models.TextField(null=True, blank=True, verbose_name='Yazı/Metin Cevabı')
     is_correct = models.BooleanField(default=False, verbose_name='Doğru mu?')
     score = models.FloatField(null=True, blank=True, verbose_name='Eğitmen Notu')
+    instructor_feedback = models.TextField(blank=True, default='', verbose_name='Eğitmen Değerlendirme Notu')
     submitted_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
